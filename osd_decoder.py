@@ -28,8 +28,13 @@ right place to adjust is the FW_TABLES dict below.
 """
 
 from __future__ import annotations
+
 import re
-from typing import Optional, Tuple, Mapping
+from collections.abc import Mapping
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import numpy as np
 
 
 # Symbol-table entry shape:
@@ -61,7 +66,11 @@ from typing import Optional, Tuple, Mapping
 # (current as of INAV 6/7). The km/h, m/s, ft/s, V, A, mAh, m, ft icons are
 # stable across recent firmware releases.
 
-_INAV_SYMBOLS: dict[str, tuple[int, str, int, float, int]] = {
+# Older tables may omit one or both trailing options.
+_Symbol = (tuple[int, str, int, float] | tuple[int, str, int, float, int]
+           | tuple[int, str, int, float, int, bool])
+
+_INAV_SYMBOLS: dict[str, _Symbol] = {
     # Speed (km/h) - 0x88 is the km/h unit glyph in this INAV font.
     # Confirmed against three sample frames: 43, 59, 72 km/h.
     "osd_speed_kmh":   (0x88, "left", 4, 1.0, 0),
@@ -107,7 +116,7 @@ _INAV_SYMBOLS: dict[str, tuple[int, str, int, float, int]] = {
 # (throttle %), "10.83<9A>" (amps). Inheriting INAV's 0x1F/0x95 here made
 # these read as MISSING, so OSD-sourced voltage/throttle widgets stayed blank.
 
-_BTFL_SYMBOLS: dict[str, tuple[int, str, int, float, int]] = {
+_BTFL_SYMBOLS: dict[str, _Symbol] = {
     **_INAV_SYMBOLS,
     # Speed (km/h): Betaflight's SYM_KPH is 0x9E, NOT INAV's 0x88. Inheriting
     # 0x88 made the decoder lock onto the artificial-horizon centre line
@@ -147,7 +156,7 @@ _BTFL_SYMBOLS: dict[str, tuple[int, str, int, float, int]] = {
 # ArduPilot ships its own osd font and symbol set; many of the same anchor
 # IDs are used as INAV. Worth verifying against real footage.
 
-_ARDU_SYMBOLS: dict[str, tuple[int, str, int, float, int]] = {
+_ARDU_SYMBOLS: dict[str, _Symbol] = {
     **_INAV_SYMBOLS,
     "osd_speed_kmh":   (0xA1, "left", 4, 1.0, 0),
     "osd_altitude_m":  (0xB1, "left", 5, 1.0, 0),
@@ -158,7 +167,7 @@ _ARDU_SYMBOLS: dict[str, tuple[int, str, int, float, int]] = {
 }
 
 
-FW_TABLES: dict[str, dict[str, tuple[int, str, int, float, int]]] = {
+FW_TABLES: dict[str, dict[str, _Symbol]] = {
     "INAV":       _INAV_SYMBOLS,
     "Betaflight": _BTFL_SYMBOLS,
     "ArduPilot":  _ARDU_SYMBOLS,
@@ -205,7 +214,7 @@ def _cell(code: int) -> int:
 
 
 def _glyph_to_char(code: int,
-                   extra: Optional[Mapping[int, str]] = None) -> Optional[str]:
+                   extra: Mapping[int, str] | None = None) -> str | None:
     """Return the character we should treat ``code`` as inside a number run,
     or None if it isn't part of one (terminates the walk).
 
@@ -229,7 +238,7 @@ def _glyph_to_char(code: int,
     return None
 
 
-def _parse_run(digits: list[str], scale: float) -> Optional[float]:
+def _parse_run(digits: list[str], scale: float) -> float | None:
     """Join digits/separators into a float, applying ``scale``. Returns None
     on ambiguity (multiple minus signs, minus not at start, multiple dots)."""
     if not digits:
@@ -250,7 +259,7 @@ def _parse_run(digits: list[str], scale: float) -> Optional[float]:
 
 def _read_left(grid, row_base: int, anchor_col: int, max_digits: int,
                max_gap: int = 0,
-               extra: Optional[Mapping[int, str]] = None,
+               extra: Mapping[int, str] | None = None,
                allow_separator: bool = False) -> list[str]:
     """Read digit cells walking BACKWARD from the cell at anchor_col - 1.
 
@@ -297,7 +306,7 @@ def _read_left(grid, row_base: int, anchor_col: int, max_digits: int,
 
 def _read_right(grid, row_base: int, anchor_col: int, max_digits: int,
                 cols: int, max_gap: int = 0,
-                extra: Optional[Mapping[int, str]] = None,
+                extra: Mapping[int, str] | None = None,
                 allow_separator: bool = False) -> list[str]:
     """Read digit cells walking FORWARD from the cell at anchor_col + 1.
 
@@ -334,8 +343,8 @@ def _read_right(grid, row_base: int, anchor_col: int, max_digits: int,
 
 def extract_value(osd_frame, field_key: str,
                   firmware: str = "INAV",
-                  slim_map: Optional[Mapping[int, str]] = None,
-                  ) -> Optional[float]:
+                  slim_map: Mapping[int, str] | None = None,
+                  ) -> float | None:
     """
     Return the numeric value for ``field_key`` extracted from the given
     OsdFrame, or None when the anchor glyph isn't present (or the adjacent
@@ -356,8 +365,8 @@ def extract_value(osd_frame, field_key: str,
         return None
     # 6-tuple as documented at top of file; max_gap/allow_separator default
     # to 0/False for legacy entries that haven't been converted yet.
-    if len(info) >= 6:
-        anchor, side, max_digits, scale, max_gap, allow_separator = info[:6]
+    if len(info) == 6:
+        anchor, side, max_digits, scale, max_gap, allow_separator = info
     elif len(info) == 5:
         anchor, side, max_digits, scale, max_gap = info
         allow_separator = False
@@ -402,7 +411,7 @@ def debug_anchors(osd_frame, firmware: str = "INAV") -> dict[str, tuple[int, int
     cols = osd_frame.grid_cols
     rows = osd_frame.grid_rows
     for key, (anchor, *_rest) in table.items():
-        found: Optional[Tuple[int, int]] = None
+        found: tuple[int, int] | None = None
         for r in range(rows):
             row_base = r * cols
             # Mask attribute/blink bits so a flashing anchor still matches.
@@ -417,7 +426,7 @@ def debug_anchors(osd_frame, firmware: str = "INAV") -> dict[str, tuple[int, int
 
 
 def _glyph_repr(code: int,
-                slim_map: Optional[Mapping[int, str]] = None) -> str:
+                slim_map: Mapping[int, str] | None = None) -> str:
     """Best-effort printable rendering of a single OSD cell.
 
     ASCII printables come through verbatim so letter-bearing strings (Plus
@@ -440,7 +449,7 @@ def _glyph_repr(code: int,
 
 
 def find_cell_clusters(osd_frame,
-                       slim_map: Optional[Mapping[int, str]] = None,
+                       slim_map: Mapping[int, str] | None = None,
                        ) -> list[dict]:
     """
     Return every horizontal run of non-empty cells in the OSD grid. Unlike
@@ -642,7 +651,7 @@ def build_slim_digit_map(font, scan_range=range(0x80, 0x100)) -> dict[int, str]:
     if cached is not None:
         return cached
 
-    digit_masks: list[tuple[str, "object"]] = []
+    digit_masks: list[tuple[str, np.ndarray]] = []
     for d in range(_DIGIT_LO, _DIGIT_HI + 1):
         m = _glyph_mask(font, d)
         if m is not None:
@@ -775,7 +784,7 @@ _PLUS_CODE_RE = re.compile(
 )
 
 
-def decode_plus_code(code: str) -> Optional[Tuple[float, float]]:
+def decode_plus_code(code: str) -> tuple[float, float] | None:
     """Decode a full Plus Code string into (lat, lon) at the cell centre.
 
     Returns None when the code is malformed or short (we don't currently
@@ -818,7 +827,7 @@ def decode_plus_code(code: str) -> Optional[Tuple[float, float]]:
     return lat + cell_h / 2.0, lon + cell_w / 2.0
 
 
-def extract_plus_code(osd_frame) -> Optional[str]:
+def extract_plus_code(osd_frame) -> str | None:
     """Search the OSD grid for a cluster containing a full Plus Code.
 
     Returns the matched substring (e.g. ``849VCWC8+R9``) or None when no
@@ -853,7 +862,7 @@ _GPS_MIN_DECIMALS = 4
 _GPS_ZERO_EPS = 1e-3
 
 
-def _cluster_number(codes: list[int]) -> tuple[Optional[int], str]:
+def _cluster_number(codes: list[int]) -> tuple[int | None, str]:
     """Pull the leading icon glyph and numeric text out of a cell cluster.
 
     Walks ``codes`` (attribute bits masked), skipping any prefix icon glyphs,
@@ -862,7 +871,7 @@ def _cluster_number(codes: list[int]) -> tuple[Optional[int], str]:
     immediately before the digit run (e.g. SYM_LAT), or None if the run starts
     at the cluster edge.
     """
-    icon: Optional[int] = None
+    icon: int | None = None
     chars: list[str] = []
     started = False
     for code in codes:
@@ -878,7 +887,7 @@ def _cluster_number(codes: list[int]) -> tuple[Optional[int], str]:
     return icon, "".join(chars)
 
 
-def extract_gps_coords(osd_frame) -> Optional[Tuple[float, float]]:
+def extract_gps_coords(osd_frame) -> tuple[float, float] | None:
     """Decode raw (lat, lon) from the OSD grid, or None when absent.
 
     Primary signal is the direction glyph (SYM_LAT 0x89 / SYM_LON 0x98) that
@@ -891,8 +900,8 @@ def extract_gps_coords(osd_frame) -> Optional[Tuple[float, float]]:
     if osd_frame is None:
         return None
 
-    lat: Optional[float] = None
-    lon: Optional[float] = None
+    lat: float | None = None
+    lon: float | None = None
     others: list[tuple[int, float]] = []   # (row, value) for un-iconned coords
 
     for cl in find_cell_clusters(osd_frame):

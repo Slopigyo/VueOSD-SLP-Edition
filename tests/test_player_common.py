@@ -1,6 +1,6 @@
 import unittest
 
-from _player_common import rawvideo_cmd, rgba_from_rgb24, PIL_OK
+from _player_common import PIL_OK, rawvideo_cmd, rgba_from_rgb24
 
 
 class RawvideoCmdTest(unittest.TestCase):
@@ -38,7 +38,8 @@ class RgbaFromRgb24Test(unittest.TestCase):
             self.skipTest("PIL not installed")
         data = bytes(range(2 * 2 * 3))
         img = rgba_from_rgb24(data, 2, 2)
-        self.assertIsNotNone(img)
+        if img is None:
+            self.fail("A complete RGB24 frame should decode")
         self.assertEqual(img.size, (2, 2))
         self.assertEqual(img.mode, "RGBA")
 

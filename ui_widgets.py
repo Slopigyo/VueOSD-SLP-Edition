@@ -12,20 +12,30 @@ imported by name.
 """
 
 import os
-from typing import Optional
 
-from PyQt6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QFileDialog,
-    QGroupBox, QSlider, QComboBox, QGridLayout, QSizePolicy, QFrame,
-)
-from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QFont, QStandardItem, QStandardItemModel
+from PyQt6.QtWidgets import (
+    QComboBox,
+    QFileDialog,
+    QFrame,
+    QGridLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QSizePolicy,
+    QSlider,
+    QVBoxLayout,
+    QWidget,
+)
 
 import ui_style as S
+from _qt_compat import WidgetBase, pyqtSignal
 from ui_style import _T, _icon
 
 
-class FileRow(QWidget):
+class FileRow(WidgetBase):
     def __init__(self, label, placeholder, filter_str, save_mode=False, icon=None,
                  icon_name="", parent=None):
         super().__init__(parent)
@@ -33,7 +43,7 @@ class FileRow(QWidget):
         self.save_mode  = save_mode
         self._path      = ""
         self._icon_name = icon_name   # stored for theme retinting
-        self._icon_lbl: Optional[QLabel] = None
+        self._icon_lbl: QLabel | None = None
 
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -147,7 +157,7 @@ class DropZone(QFrame):
     def refresh_theme(self):
         self._update_idle()
 
-    _VALID_EXTS = {'.mp4', '.ts', '.mkv', '.avi', '.mov', '.osd', '.srt'}
+    _VALID_EXTS = frozenset({'.mp4', '.ts', '.mkv', '.avi', '.mov', '.osd', '.srt'})
 
     def dragEnterEvent(self, event):
         if event.mimeData().hasUrls():
@@ -171,7 +181,7 @@ class DropZone(QFrame):
         event.acceptProposedAction()
 
 
-class LabeledSlider(QWidget):
+class LabeledSlider(WidgetBase):
     valueChanged = pyqtSignal(int)
 
     def __init__(self, label, lo, hi, val, suffix="", parent=None):
@@ -218,7 +228,10 @@ class CheckableComboBox(QComboBox):
         super().__init__(parent)
         self._model = QStandardItemModel(self)
         self.setModel(self._model)
-        self.view().viewport().installEventFilter(self)
+        view = self.view()
+        viewport = view.viewport() if view is not None else None
+        if viewport is not None:
+            viewport.installEventFilter(self)
         self._keys: list[str] = []
 
     def add_items(self, items: list[tuple[str, str]]):
@@ -238,16 +251,18 @@ class CheckableComboBox(QComboBox):
         result = set()
         for i in range(self._model.rowCount()):
             item = self._model.item(i)
-            if item.checkState() == Qt.CheckState.Checked:
+            if item is not None and item.checkState() == Qt.CheckState.Checked:
                 result.add(item.data(Qt.ItemDataRole.UserRole))
         return result
 
     def eventFilter(self, obj, event):
         """Keep popup open when clicking items."""
-        if obj is self.view().viewport() and event.type() == event.Type.MouseButtonRelease:
-            idx = self.view().indexAt(event.pos())
-            if idx.isValid():
-                item = self._model.itemFromIndex(idx)
+        view = self.view()
+        if (view is not None and obj is view.viewport()
+                and event.type() == event.Type.MouseButtonRelease):
+            idx = view.indexAt(event.pos())
+            item = self._model.itemFromIndex(idx) if idx.isValid() else None
+            if item is not None:
                 new_state = (Qt.CheckState.Unchecked
                              if item.checkState() == Qt.CheckState.Checked
                              else Qt.CheckState.Checked)
@@ -258,7 +273,7 @@ class CheckableComboBox(QComboBox):
 
     def paintEvent(self, event):
         """Show summary text instead of single selected item."""
-        from PyQt6.QtWidgets import QStylePainter, QStyleOptionComboBox, QStyle
+        from PyQt6.QtWidgets import QStyle, QStyleOptionComboBox, QStylePainter
         painter = QStylePainter(self)
         opt = QStyleOptionComboBox()
         self.initStyleOption(opt)
@@ -291,8 +306,8 @@ class CollapsibleGroupBox(QGroupBox):
     def _sync_title(self):
         super().setTitle(f"{'▾' if self._expanded else '▸'}  {self._title_text}")
 
-    def setTitle(self, title: str):
-        self._title_text = title
+    def setTitle(self, title: str | None):
+        self._title_text = title or ""
         self._sync_title()
 
     def titleText(self) -> str:
@@ -317,10 +332,13 @@ class CollapsibleGroupBox(QGroupBox):
             from PyQt6.QtWidgets import QStyle, QStyleOptionGroupBox
             opt = QStyleOptionGroupBox()
             self.initStyleOption(opt)
-            return self.style().subControlRect(
+            style = self.style()
+            if style is None:
+                return None
+            return style.subControlRect(
                 QStyle.ComplexControl.CC_GroupBox, opt,
                 QStyle.SubControl.SC_GroupBoxLabel, self)
-        except Exception:
+        except (ImportError, RuntimeError, AttributeError):
             return None
 
     def mousePressEvent(self, ev):
@@ -358,15 +376,18 @@ class InfoCard(QGroupBox):
     def clear(self):
         while self._g.count():
             it = self._g.takeAt(0)
-            if it.widget():
-                it.widget().deleteLater()
+            widget = it.widget() if it is not None else None
+            if widget is not None:
+                widget.deleteLater()
         self._r = 0
 
     def refresh_theme(self):
         for row in range(self._r):
             ki = self._g.itemAtPosition(row, 0)
             vi = self._g.itemAtPosition(row, 1)
-            if ki and ki.widget():
-                ki.widget().setStyleSheet(f"color:{_T()['muted']};font-size:10px;")
-            if vi and vi.widget():
-                vi.widget().setStyleSheet(f"color:{_T()['text']};font-size:10px;font-weight:600;")
+            key = ki.widget() if ki is not None else None
+            value = vi.widget() if vi is not None else None
+            if key is not None:
+                key.setStyleSheet(f"color:{_T()['muted']};font-size:10px;")
+            if value is not None:
+                value.setStyleSheet(f"color:{_T()['text']};font-size:10px;font-weight:600;")

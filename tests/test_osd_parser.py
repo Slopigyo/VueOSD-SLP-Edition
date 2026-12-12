@@ -1,8 +1,14 @@
 import struct
 import unittest
 
-from osd_parser import (GRID_COLS, GRID_ROWS, HEADER_SIZE,
-                        _dims_credible, _parse_ruby, _ts_plausible)
+from osd_parser import (
+    GRID_COLS,
+    GRID_ROWS,
+    HEADER_SIZE,
+    _dims_credible,
+    _parse_ruby,
+    _ts_plausible,
+)
 
 
 def _ruby(cols, rows, n_frames, *, declare=None, truncate=0,

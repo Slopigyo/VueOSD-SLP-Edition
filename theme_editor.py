@@ -13,23 +13,33 @@ On Apply: saves to theme_custom.json and calls back into main.py to
 On Reset:  restores factory defaults without saving.
 """
 
-import sys, os
+import os
+import sys
+
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-import theme as _theme
-
+from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QBrush, QColor, QFont, QPainter, QPen
 from PyQt6.QtWidgets import (
-    QDialog, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
-    QLineEdit, QScrollArea, QSizePolicy, QFrame, QApplication,
-    QColorDialog, QToolButton, QGridLayout, QTabWidget,
+    QColorDialog,
+    QDialog,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QPushButton,
+    QScrollArea,
+    QSizePolicy,
+    QVBoxLayout,
+    QWidget,
 )
-from PyQt6.QtCore  import Qt, pyqtSignal, QSize
-from PyQt6.QtGui   import QColor, QFont, QPainter, QBrush, QPen, QIcon
 
+import theme as _theme
+from _qt_compat import WidgetBase, pyqtSignal
 
 # ─── Small colour swatch widget ───────────────────────────────────────────────
 
-class Swatch(QWidget):
+class Swatch(WidgetBase):
     """A clickable rounded rectangle that shows a colour and opens a picker."""
     clicked = pyqtSignal()
 
@@ -61,7 +71,7 @@ class Swatch(QWidget):
 
 # ─── One row: token label + swatch + hex input ────────────────────────────────
 
-class ColourRow(QWidget):
+class ColourRow(WidgetBase):
     changed = pyqtSignal(str, str)   # (token_key, new_hex)
 
     def __init__(self, key: str, label: str, hex_val: str, parent=None):
@@ -142,7 +152,7 @@ class ColourRow(QWidget):
 
 # ─── One palette column ───────────────────────────────────────────────────────
 
-class PalettePanel(QWidget):
+class PalettePanel(WidgetBase):
     """Scrollable list of colour rows grouped by section, for one theme variant."""
 
     def __init__(self, palette: dict, title: str, parent=None):
@@ -214,7 +224,7 @@ class PalettePanel(QWidget):
 
 # ─── Live preview strip ───────────────────────────────────────────────────────
 
-class PreviewStrip(QWidget):
+class PreviewStrip(WidgetBase):
     """Shows a row of fake UI elements using the currently-edited palette."""
 
     def __init__(self, get_dark_fn, get_light_fn, parent=None):
@@ -349,11 +359,6 @@ class ThemeEditor(QDialog):
         root.addLayout(cols, 1)
 
         # ── Buttons ───────────────────────────────────────────────────────────
-        btn_ss = lambda bg, fg="#e8e8e0": (
-            f"QPushButton{{background:{bg};color:{fg};border:none;border-radius:6px;"
-            f"padding:8px 22px;font-size:12px;font-weight:bold;}}"
-            f"QPushButton:hover{{opacity:0.85;}}"
-        )
         foot = QHBoxLayout()
         foot.setSpacing(8)
 

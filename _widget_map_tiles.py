@@ -28,17 +28,17 @@ import math
 import os
 import threading
 import time
-from io import BytesIO
-from typing import Any, Callable, Optional
-from concurrent.futures import ThreadPoolExecutor
 import urllib.request
-import urllib.error
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from http.client import HTTPException
+from io import BytesIO
+from typing import Any
 
 try:
     from PIL import Image
-    PIL_OK = True
 except ImportError:
-    PIL_OK = False
+    Image = None
 
 
 TILE_SIZE = 256
@@ -64,7 +64,7 @@ PROVIDERS: dict[str, dict] = {
 }
 
 
-def is_underlay(mode: Optional[str]) -> bool:
+def is_underlay(mode: str | None) -> bool:
     """True when ``mode`` names a real tile provider (not 'none'/empty)."""
     return bool(mode) and mode in PROVIDERS
 
@@ -103,7 +103,7 @@ def _fetch_tile(provider: str, z: int, x: int, y: int):
     Network is skipped (returns None immediately) while a failure cooldown is
     active, so an offline session doesn't pay the HTTP timeout on every frame.
     """
-    if not PIL_OK:
+    if Image is None:
         return None
     key = (provider, z, x, y)
     with _LOCK:
@@ -117,8 +117,9 @@ def _fetch_tile(provider: str, z: int, x: int, y: int):
     img = None
     if os.path.exists(path):
         try:
-            img = Image.open(path).convert("RGBA")
-        except Exception:
+            with Image.open(path) as tile:
+                img = tile.convert("RGBA")
+        except (OSError, SyntaxError, ValueError, Image.DecompressionBombError):
             img = None
 
     if img is None:
@@ -129,14 +130,15 @@ def _fetch_tile(provider: str, z: int, x: int, y: int):
             req = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT})
             with urllib.request.urlopen(req, timeout=_HTTP_TIMEOUT) as r:
                 data = r.read()
-            img = Image.open(BytesIO(data)).convert("RGBA")
+            with Image.open(BytesIO(data)) as tile:
+                img = tile.convert("RGBA")
             try:
                 os.makedirs(os.path.dirname(path), exist_ok=True)
                 with open(path, "wb") as f:
                     f.write(data)
             except OSError:
                 pass
-        except Exception:
+        except (HTTPException, OSError, SyntaxError, ValueError, Image.DecompressionBombError):
             with _LOCK:
                 _FAILED.add(key)
                 globals()["_net_cooldown_until"] = time.monotonic() + _NET_COOLDOWN_S
@@ -174,15 +176,14 @@ def _choose_zoom(min_lat: float, max_lat: float, min_lon: float, max_lon: float,
 
 def build_basemap(lats: list[float], lons: list[float], provider: str,
                   out_w: int, out_h: int, pad_frac: float = 0.12
-                  ) -> Optional[tuple[Any, Callable[[float, float],
-                                                    tuple[float, float]]]]:
+                  ) -> tuple[Any, Callable[[float, float], tuple[float, float]]] | None:
     """Assemble a basemap image of ``out_w×out_h`` for the given track.
 
     Returns ``(image, to_px)`` where ``to_px(lat, lon)`` maps a coordinate to a
     pixel inside ``image`` (aligned with the tiles), or None when no tiles
     could be obtained (offline + uncached) or inputs are unusable.
     """
-    if not PIL_OK or provider not in PROVIDERS:
+    if Image is None or provider not in PROVIDERS:
         return None
     if len(lats) < 2 or len(lons) < 2 or out_w < 8 or out_h < 8:
         return None
@@ -251,7 +252,7 @@ def build_basemap(lats: list[float], lons: list[float], provider: str,
     # precisely and the track projector below lines up pixel-for-pixel.
     box = (wx_min - tx0 * TILE_SIZE, wy_min - ty0 * TILE_SIZE,
            wx_max - tx0 * TILE_SIZE, wy_max - ty0 * TILE_SIZE)
-    basemap = stitch.resize((out_w, out_h), Image.LANCZOS, box=box)
+    basemap = stitch.resize((out_w, out_h), Image.Resampling.LANCZOS, box=box)
 
     sx = out_w / crop_w
     sy = out_h / crop_h

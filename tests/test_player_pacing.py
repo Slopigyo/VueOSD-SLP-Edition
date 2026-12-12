@@ -18,6 +18,7 @@ class PlanFrameTest(unittest.TestCase):
                                           frame_dur=1 / 60, speed=1.0)
         self.assertEqual(action, "show")
         self.assertEqual(t0, t0_in)
+        self.assertEqual(deadline, now)
 
     def test_late_by_less_than_one_frame_interval_shows(self):
         frame_dur = 1 / 60

@@ -12,8 +12,13 @@ Precedence: the canvas offers each event to the widget editor first, then the
 region editor — the same order the two used to sit in as if/elif branches.
 """
 
-from PyQt6.QtCore import Qt, QRect
-from PyQt6.QtGui import QPainter, QColor, QPen
+import logging
+from collections.abc import Callable
+
+from PyQt6.QtCore import QRect, Qt
+from PyQt6.QtGui import QColor, QPainter, QPen
+
+logger = logging.getLogger(__name__)
 
 
 class RegionEditor:
@@ -175,7 +180,7 @@ class WidgetEditor:
         self.widgets: list = []          # list[widgets.Widget]
         self.selected: int = -1
         self.hover: int = -1
-        self.src_rect_fn = None          # () -> (sx, sy, sw, sh) or None
+        self.src_rect_fn: Callable[[], tuple[float, float, float, float] | None] | None = None
         self._drag_offset: tuple[int, int] | None = None  # (dx, dy) px within widget
         self._drag_idx: int = -1
         # Edge/corner resize of the selected widget. _resize_edge is a combo of
@@ -208,21 +213,22 @@ class WidgetEditor:
 
     # ── geometry ──────────────────────────────────────────────────────────────
 
-    def src_rect_px(self):
+    def src_rect_px(self) -> tuple[int, int, int, int] | None:
         """Source video rect in canvas px, or None if unknown."""
         fn = self.src_rect_fn
         if fn is None:
             return None
         try:
             r = fn()
+            if not r or len(r) != 4:
+                return None
+            sx, sy, sw, sh = map(int, r)
         except Exception:
+            logger.exception("Could not resolve the source video rectangle")
             return None
-        if not r or len(r) != 4:
-            return None
-        sx, sy, sw, sh = r
         if sw <= 0 or sh <= 0:
             return None
-        return int(sx), int(sy), int(sw), int(sh)
+        return sx, sy, sw, sh
 
     def rect_px(self, w):
         """Resolve a widget's pixel rect on the canvas, or None."""
@@ -230,10 +236,10 @@ class WidgetEditor:
         if src is None:
             return None
         sx, sy, sw, sh = src
-        ww = max(1, int(round(w.w * sw)))
-        wh = max(1, int(round(w.h * sh)))
-        cx = sx + int(round(w.x * sw))
-        cy = sy + int(round(w.y * sh))
+        ww = max(1, round(w.w * sw))
+        wh = max(1, round(w.h * sh))
+        cx = sx + round(w.x * sw)
+        cy = sy + round(w.y * sh)
         return cx - ww // 2, cy - wh // 2, ww, wh
 
     def hit_test(self, x: int, y: int) -> int:
@@ -365,12 +371,13 @@ class WidgetEditor:
         # Active resize — drag one edge/corner, keep the opposite pinned.
         if self._resize_idx >= 0 and self._resize_bounds is not None:
             src = self.src_rect_px()
-            if src is not None and self._resize_idx < len(self.widgets):
+            e = self._resize_edge
+            if e and src is not None and self._resize_idx < len(self.widgets):
                 sx, sy, sw, sh = src
                 ux = max(0.0, min(1.0, (pos.x() - sx) / sw))
                 uy = max(0.0, min(1.0, (pos.y() - sy) / sh))
                 l, t, r, b = self._resize_bounds
-                e, MIN = self._resize_edge, 0.03
+                MIN = 0.03
                 if "l" in e: l = min(ux, r - MIN)
                 if "r" in e: r = max(ux, l + MIN)
                 if "t" in e: t = min(uy, b - MIN)
@@ -392,8 +399,8 @@ class WidgetEditor:
                 # New top-left under cursor, then convert top-left -> centre
                 rx = pos.x() - dx
                 ry = pos.y() - dy
-                ww = max(1, int(round(w.w * sw)))
-                wh = max(1, int(round(w.h * sh)))
+                ww = max(1, round(w.w * sw))
+                wh = max(1, round(w.h * sh))
                 cx = rx + ww / 2
                 cy = ry + wh / 2
                 # Normalise to source coords, clamp so widgets can't escape entirely

@@ -16,21 +16,27 @@ from typing import Any
 
 try:
     from PIL import Image, ImageDraw
-    PIL_OK = True
 except ImportError:
-    PIL_OK = False
+    Image = ImageDraw = None
 
 from _widget_primitives import (
-    _parse_color, _font, _format_value, _draw_text_with_shadow, _polar,
+    _draw_text_with_shadow,
+    _font,
+    _format_value,
+    _parse_color,
+    _polar,
 )
+
+PIL_OK = Image is not None and ImageDraw is not None
+_LANCZOS = Image.Resampling.LANCZOS if Image is not None else None
 
 
 def _draw_digital(img: Any, w: Any,
                   value: Any, unit: str, default_fmt: str,
                   rx: int, ry: int, ww: int, wh: int, text_value: Any = None) -> None:
-    style = w.style
-    if value is None:
+    if ImageDraw is None or value is None:
         return
+    style = w.style
 
     color    = _parse_color(style.get("color", "#FFFFFF"),
                             alpha=int(255 * float(style.get("opacity", 1.0))))
@@ -52,6 +58,8 @@ def _draw_digital(img: Any, w: Any,
     text = " ".join(parts)
 
     font = _font(int(wh * float(style.get("font_scale", 0.85))))
+    if font is None:
+        return
     draw = ImageDraw.Draw(img)
     bb = draw.textbbox((0, 0), text, font=font)
     tw = bb[2] - bb[0]
@@ -82,9 +90,9 @@ def _draw_digital(img: Any, w: Any,
 def _draw_bar(img: Any, w: Any,
               value: Any, unit: str, default_fmt: str,
               rx: int, ry: int, ww: int, wh: int, text_value: Any = None) -> None:
-    style = w.style
-    if value is None:
+    if ImageDraw is None or value is None:
         return
+    style = w.style
 
     try:
         v = float(value)
@@ -168,6 +176,8 @@ def _draw_bar(img: Any, w: Any,
         cap_y0, cap_y1 = text_anchor
         cap_h = max(1, cap_y1 - cap_y0)
         font = _font(int(cap_h * float(style.get("font_scale", 0.85))))
+        if font is None:
+            return
         bb = draw.textbbox((0, 0), val_str, font=font)
         tw = bb[2] - bb[0]
         th = bb[3] - bb[1]
@@ -187,9 +197,9 @@ def _draw_bar(img: Any, w: Any,
 def _draw_gauge(img: Any, w: Any,
                 value: Any, unit: str, default_fmt: str,
                 rx: int, ry: int, ww: int, wh: int, text_value: Any = None) -> None:
-    style = w.style
-    if value is None:
+    if Image is None or ImageDraw is None or value is None:
         return
+    style = w.style
 
     try:
         v = float(value)
@@ -246,10 +256,10 @@ def _draw_gauge(img: Any, w: Any,
                 pdraw.ellipse([px - cap_r, py - cap_r,
                                px + cap_r, py + cap_r], fill=color)
 
-    if show_value:
+    font = _font(int(size_s * float(style.get("font_scale", 0.32)))) if show_value else None
+    if font is not None:
         fmt = str(style.get("fmt", default_fmt))
         val_str = _format_value(value if text_value is None else text_value, fmt, default_fmt)
-        font = _font(int(size_s * float(style.get("font_scale", 0.32))))
         bb = pdraw.textbbox((0, 0), val_str, font=font)
         tw = bb[2] - bb[0]
         th = bb[3] - bb[1]
@@ -257,8 +267,9 @@ def _draw_gauge(img: Any, w: Any,
         ty = cy_s - th // 2 - bb[1] - int(size_s * (0.04 if unit else 0.0))
         text_color = _parse_color(style.get("text_color", "#FFFFFF"))
         pdraw.text((tx, ty), val_str, font=font, fill=text_color)
-        if bool(style.get("show_unit", True)) and unit:
-            ufont = _font(int(size_s * float(style.get("unit_scale", 0.13))))
+        has_unit = bool(style.get("show_unit", True)) and unit
+        ufont = _font(int(size_s * float(style.get("unit_scale", 0.13)))) if has_unit else None
+        if ufont is not None:
             ubb = pdraw.textbbox((0, 0), unit, font=ufont)
             uw = ubb[2] - ubb[0]
             utx = cx_s - uw // 2
@@ -267,7 +278,7 @@ def _draw_gauge(img: Any, w: Any,
                        fill=_parse_color(style.get("unit_color", "#B8B8B8")))
 
     if SS > 1:
-        patch = patch.resize((ww, wh), Image.LANCZOS)
+        patch = patch.resize((ww, wh), _LANCZOS)
     img.paste(patch, (rx, ry), patch)
 
 
@@ -275,9 +286,9 @@ def _draw_semicircle(img: Any, w: Any,
                      value: Any, unit: str, default_fmt: str,
                      rx: int, ry: int, ww: int, wh: int, text_value: Any = None) -> None:
     """Top half-arc with a perpendicular needle marker that slides along the arc."""
-    style = w.style
-    if value is None:
+    if Image is None or ImageDraw is None or value is None:
         return
+    style = w.style
     try:
         v = float(value)
     except (TypeError, ValueError):
@@ -323,12 +334,12 @@ def _draw_semicircle(img: Any, w: Any,
     pdraw.line([(ix, iy), (ox, oy)],
                fill=needle_color, width=max(2 * SS, int(thick * 0.55)))
 
-    if show_value:
+    font = _font(int(r * float(style.get("font_scale", 0.50)))) if show_value else None
+    if font is not None:
         fmt = str(style.get("fmt", default_fmt))
         val_str = _format_value(value if text_value is None else text_value, fmt, default_fmt)
         has_unit = bool(style.get("show_unit", True)) and unit
         val_center_y = cy - r * (0.50 if has_unit else 0.40)
-        font = _font(int(r * float(style.get("font_scale", 0.50))))
         tbb = pdraw.textbbox((0, 0), val_str, font=font)
         tw_ = tbb[2] - tbb[0]
         th_ = tbb[3] - tbb[1]
@@ -337,8 +348,8 @@ def _draw_semicircle(img: Any, w: Any,
         text_color = _parse_color(style.get("text_color", "#FFFFFF"))
         pdraw.text((tx, ty), val_str, font=font, fill=text_color)
 
-        if has_unit:
-            ufont = _font(int(r * float(style.get("unit_scale", 0.18))))
+        ufont = _font(int(r * float(style.get("unit_scale", 0.18)))) if has_unit else None
+        if ufont is not None:
             ubb = pdraw.textbbox((0, 0), unit, font=ufont)
             uw_ = ubb[2] - ubb[0]
             val_visible_bottom = ty + tbb[1] + th_
@@ -348,7 +359,7 @@ def _draw_semicircle(img: Any, w: Any,
                        fill=_parse_color(style.get("unit_color", "#B8B8B8")))
 
     if SS > 1:
-        patch = patch.resize((ww, wh), Image.LANCZOS)
+        patch = patch.resize((ww, wh), _LANCZOS)
     img.paste(patch, (rx, ry), patch)
 
 
@@ -356,9 +367,9 @@ def _draw_tickdial(img: Any, w: Any,
                    value: Any, unit: str, default_fmt: str,
                    rx: int, ry: int, ww: int, wh: int, text_value: Any = None) -> None:
     """Shallow upper arc with tick marks + numeric labels and a rotating needle."""
-    style = w.style
-    if value is None:
+    if Image is None or ImageDraw is None or value is None:
         return
+    style = w.style
     try:
         v = float(value)
     except (TypeError, ValueError):
@@ -415,6 +426,8 @@ def _draw_tickdial(img: Any, w: Any,
         x0, y0 = _polar(cx, cy, r,                  ang)
         x1, y1 = _polar(cx, cy, r - tick_len_major, ang)
         pdraw.line([(x0, y0), (x1, y1)], fill=tick_color, width=tick_w_major)
+        if label_font is None:
+            continue
         label_val = vmin + (vmax - vmin) * t
         fmt = str(style.get("scale_fmt", "{:.0f}"))
         try:
@@ -441,11 +454,11 @@ def _draw_tickdial(img: Any, w: Any,
     pdraw.ellipse([cx - cap_r, cy - cap_r, cx + cap_r, cy + cap_r],
                   fill=needle_color)
 
-    if show_value:
+    vfont = _font(int(r * float(style.get("font_scale", 0.28)))) if show_value else None
+    if vfont is not None:
         fmt = str(style.get("fmt", default_fmt))
         val_str = _format_value(value if text_value is None else text_value, fmt, default_fmt)
         has_unit = bool(style.get("show_unit", True)) and unit
-        vfont = _font(int(r * float(style.get("font_scale", 0.28))))
         vbb = pdraw.textbbox((0, 0), val_str, font=vfont)
         vw_ = vbb[2] - vbb[0]
         vh_ = vbb[3] - vbb[1]
@@ -454,8 +467,8 @@ def _draw_tickdial(img: Any, w: Any,
         vty = val_top_y - vbb[1]
         pdraw.text((vtx, vty), val_str, font=vfont,
                    fill=_parse_color(style.get("text_color", "#FFFFFF")))
-        if has_unit:
-            ufont = _font(int(r * float(style.get("unit_scale", 0.13))))
+        ufont = _font(int(r * float(style.get("unit_scale", 0.13)))) if has_unit else None
+        if ufont is not None:
             ubb = pdraw.textbbox((0, 0), unit, font=ufont)
             uw_ = ubb[2] - ubb[0]
             val_visible_bottom = vty + vbb[1] + vh_
@@ -465,7 +478,7 @@ def _draw_tickdial(img: Any, w: Any,
                        fill=_parse_color(style.get("unit_color", "#B8B8B8")))
 
     if SS > 1:
-        patch = patch.resize((ww, wh), Image.LANCZOS)
+        patch = patch.resize((ww, wh), _LANCZOS)
     img.paste(patch, (rx, ry), patch)
 
 
@@ -473,9 +486,9 @@ def _draw_ring(img: Any, w: Any,
                value: Any, unit: str, default_fmt: str,
                rx: int, ry: int, ww: int, wh: int, text_value: Any = None) -> None:
     """Thin full-circle ring; progress arc starts at 12 o'clock, sweeps clockwise."""
-    style = w.style
-    if value is None:
+    if Image is None or ImageDraw is None or value is None:
         return
+    style = w.style
     try:
         v = float(value)
     except (TypeError, ValueError):
@@ -521,11 +534,11 @@ def _draw_ring(img: Any, w: Any,
                 pdraw.ellipse([px - cap_r, py - cap_r,
                                px + cap_r, py + cap_r], fill=color)
 
-    if show_value:
+    font = _font(int(size * float(style.get("font_scale", 0.28)))) if show_value else None
+    if font is not None:
         fmt = str(style.get("fmt", default_fmt))
         val_str = _format_value(value if text_value is None else text_value, fmt, default_fmt)
         has_unit = bool(style.get("show_unit", True)) and unit
-        font = _font(int(size * float(style.get("font_scale", 0.28))))
         tbb = pdraw.textbbox((0, 0), val_str, font=font)
         tw_ = tbb[2] - tbb[0]
         th_ = tbb[3] - tbb[1]
@@ -534,8 +547,8 @@ def _draw_ring(img: Any, w: Any,
         ty = val_center_y - th_ / 2.0 - tbb[1]
         pdraw.text((tx, ty), val_str, font=font,
                    fill=_parse_color(style.get("text_color", "#FFFFFF")))
-        if has_unit:
-            ufont = _font(int(size * float(style.get("unit_scale", 0.12))))
+        ufont = _font(int(size * float(style.get("unit_scale", 0.12)))) if has_unit else None
+        if ufont is not None:
             ubb = pdraw.textbbox((0, 0), unit, font=ufont)
             uw_ = ubb[2] - ubb[0]
             val_visible_bottom = ty + tbb[1] + th_
@@ -545,7 +558,7 @@ def _draw_ring(img: Any, w: Any,
                        fill=_parse_color(style.get("unit_color", "#B8B8B8")))
 
     if SS > 1:
-        patch = patch.resize((ww, wh), Image.LANCZOS)
+        patch = patch.resize((ww, wh), _LANCZOS)
     img.paste(patch, (rx, ry), patch)
 
 
@@ -553,9 +566,9 @@ def _draw_analog(img: Any, w: Any,
                  value: Any, unit: str, default_fmt: str,
                  rx: int, ry: int, ww: int, wh: int, text_value: Any = None) -> None:
     """Classic round instrument: dark face, tick marks, numeric scale, white needle."""
-    style = w.style
-    if value is None:
+    if Image is None or ImageDraw is None or value is None:
         return
+    style = w.style
     try:
         v = float(value)
     except (TypeError, ValueError):
@@ -617,6 +630,8 @@ def _draw_analog(img: Any, w: Any,
         x0, y0 = _polar(cx, cy, tick_outer,                  ang)
         x1, y1 = _polar(cx, cy, tick_outer - tick_len_major, ang)
         pdraw.line([(x0, y0), (x1, y1)], fill=tick_color, width=tick_w_major)
+        if label_font is None:
+            continue
 
         label_val = vmin + (vmax - vmin) * t
         fmt = str(style.get("scale_fmt", "{:.0f}"))
@@ -648,8 +663,8 @@ def _draw_analog(img: Any, w: Any,
                    cx + inner_cap_r, cy + inner_cap_r], fill=face_color)
 
     inner_label = str(style.get("label", "")).strip()
-    if inner_label:
-        ifont = _font(int(r * float(style.get("inner_label_scale", 0.11))))
+    ifont = _font(int(r * float(style.get("inner_label_scale", 0.11)))) if inner_label else None
+    if ifont is not None:
         ibb = pdraw.textbbox((0, 0), inner_label, font=ifont)
         iw_ = ibb[2] - ibb[0]
         ih_ = ibb[3] - ibb[1]
@@ -657,8 +672,9 @@ def _draw_analog(img: Any, w: Any,
         ity = cy - r * 0.28 - ih_ / 2.0 - ibb[1]
         pdraw.text((itx, ity), inner_label, font=ifont, fill=label_color)
 
-    if bool(style.get("show_unit", True)) and unit:
-        ufont = _font(int(r * float(style.get("unit_scale", 0.11))))
+    has_unit = bool(style.get("show_unit", True)) and unit
+    ufont = _font(int(r * float(style.get("unit_scale", 0.11)))) if has_unit else None
+    if ufont is not None:
         ubb = pdraw.textbbox((0, 0), unit, font=ufont)
         uw_ = ubb[2] - ubb[0]
         uh_ = ubb[3] - ubb[1]
@@ -667,10 +683,10 @@ def _draw_analog(img: Any, w: Any,
         pdraw.text((utx, uty), unit, font=ufont,
                    fill=_parse_color(style.get("unit_color", "#B8B8B8")))
 
-    if show_value:
+    vfont = _font(int(r * float(style.get("font_scale", 0.20)))) if show_value else None
+    if vfont is not None:
         fmt = str(style.get("fmt", default_fmt))
         val_str = _format_value(value if text_value is None else text_value, fmt, default_fmt)
-        vfont = _font(int(r * float(style.get("font_scale", 0.20))))
         vbb = pdraw.textbbox((0, 0), val_str, font=vfont)
         vw_ = vbb[2] - vbb[0]
         vh_ = vbb[3] - vbb[1]
@@ -680,5 +696,5 @@ def _draw_analog(img: Any, w: Any,
                    fill=_parse_color(style.get("text_color", "#FFFFFF")))
 
     if SS > 1:
-        patch = patch.resize((ww, wh), Image.LANCZOS)
+        patch = patch.resize((ww, wh), _LANCZOS)
     img.paste(patch, (rx, ry), patch)

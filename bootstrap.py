@@ -1,7 +1,15 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2024-2025 VueOSD — https://github.com/wkumik/Digital-FPV-OSD-Tool
-import sys, os, subprocess, threading, shutil, traceback, time
+import logging
+import os
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import traceback
 
+logger = logging.getLogger(__name__)
 HERE    = os.path.dirname(os.path.abspath(__file__))
 PYTHON  = sys.executable
 SFPATH  = os.path.join(os.environ.get("TEMP", HERE), "vueosd_splash.txt")
@@ -11,11 +19,18 @@ def _show_error(msg):
     try:
         import tkinter as tk
         from tkinter import messagebox
-        root = tk.Tk(); root.withdraw()
-        messagebox.showerror("VueOSD — Error", msg)
-        root.destroy()
-    except Exception:
-        pass
+    except ImportError:
+        logger.error("Tk unavailable; VueOSD error: %s", msg)
+        return
+    try:
+        root = tk.Tk()
+        try:
+            root.withdraw()
+            messagebox.showerror("VueOSD — Error", msg)
+        finally:
+            root.destroy()
+    except tk.TclError:
+        logger.exception("Unable to show VueOSD error: %s", msg)
 
 
 def _hta_step(prog, msg):
@@ -23,8 +38,8 @@ def _hta_step(prog, msg):
     try:
         with open(SFPATH, "w") as f:
             f.write(f"{prog}\n{msg}")
-    except Exception:
-        pass
+    except (OSError, UnicodeError):
+        return
 
 
 def _hta_close():
@@ -32,8 +47,8 @@ def _hta_close():
     try:
         with open(SFPATH, "w") as f:
             f.write("CLOSE")
-    except Exception:
-        pass
+    except OSError:
+        return
 
 
 # ── Relaunch as pythonw.exe to kill the console window ────────────────────────
@@ -54,9 +69,9 @@ def _pip(*packages):
 def _has(*packages):
     try:
         r = subprocess.run([PYTHON, "-c", "import " + ",".join(packages)],
-                           capture_output=True, timeout=10)
+                           capture_output=True, timeout=10, check=False)
         return r.returncode == 0
-    except Exception:
+    except (OSError, subprocess.SubprocessError):
         return False
 
 
@@ -78,39 +93,39 @@ def _refresh_path_from_registry():
             try:
                 with winreg.OpenKey(hive, key) as k:
                     val, _ = winreg.QueryValueEx(k, "Path")
-                    parts.append(val)
-            except Exception:
-                pass
+                    if isinstance(val, str):
+                        parts.append(val)
+            except OSError:
+                continue
         if parts:
             os.environ["PATH"] = os.pathsep.join(parts)
-    except Exception:
-        pass
+    except (ImportError, OSError, ValueError):
+        return
 
 
 def _run_in_thread_with_progress(fn, app, splash, start_prog, end_prog, label):
     """Run fn() in a thread. Poll every 33ms keeping the PyQt6 animation smooth."""
-    done  = [False]
-    error = [None]
+    errors: list[Exception] = []
 
     def _worker():
         try:
             fn()
         except Exception as e:
-            error[0] = e
-        finally:
-            done[0] = True
+            logger.exception("Startup step failed: %s", label)
+            errors.append(e)  # Re-raise on the GUI thread.
 
-    threading.Thread(target=_worker, daemon=True).start()
+    worker = threading.Thread(target=_worker, daemon=True)
+    worker.start()
 
     prog = start_prog
-    while not done[0]:
+    while worker.is_alive():
         prog = min(end_prog, prog + (end_prog - start_prog) * 0.015)
         splash.set_progress(prog, label)
         app.processEvents()
         time.sleep(0.033)
 
-    if error[0]:
-        raise error[0]
+    if errors:
+        raise errors[0]
 
 
 def _install_qt_excepthook():
@@ -122,10 +137,10 @@ def _install_qt_excepthook():
             return
         msg = "".join(traceback.format_exception(exc_type, exc, tb))
         try:
-            with open(os.path.join(HERE, "vueosd_crash.log"), "w") as f:
+            with open(os.path.join(HERE, "vueosd_crash.log"), "w", encoding="utf-8") as f:
                 f.write(msg)
-        except Exception:
-            pass
+        except OSError:
+            msg += "\nUnable to write the crash log."
         _show_error("VueOSD crashed:\n\n" + msg[-4000:])
     sys.excepthook = _hook
 
@@ -135,8 +150,8 @@ def _run_with_splash():
     _hta_close()
     _install_qt_excepthook()
 
+    from PyQt6.QtGui import QIcon
     from PyQt6.QtWidgets import QApplication
-    from PyQt6.QtGui     import QIcon
 
     sys.path.insert(0, HERE)
     from splash_screen import SplashScreen
@@ -154,8 +169,8 @@ def _run_with_splash():
             import ctypes
             ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
                 "VueOSD.OSDTool.1")
-        except Exception:
-            pass
+        except (ImportError, AttributeError, OSError):
+            logger.debug("Cannot set Windows taskbar identity", exc_info=True)
 
     splash = SplashScreen()
     splash.show()
@@ -186,9 +201,9 @@ def _run_with_splash():
                      "--source", "winget",
                      "--accept-package-agreements",
                      "--accept-source-agreements"],
-                    capture_output=True, timeout=180)
-            except Exception:
-                pass
+                    capture_output=True, timeout=180, check=False)
+            except (OSError, subprocess.SubprocessError):
+                return
             _refresh_path_from_registry()
 
         _run_in_thread_with_progress(
@@ -203,13 +218,8 @@ def _run_with_splash():
     step(0.86, "Building interface…")
     app.processEvents()
 
-    import types
-    mod = types.ModuleType("vueosd_main")
-    mod.__file__ = os.path.join(HERE, "main.py")
-    with open(mod.__file__, encoding="utf-8") as fh:
-        src = fh.read()
-    exec(compile(src, mod.__file__, "exec"), mod.__dict__)
-    MainWindow = mod.MainWindow
+    # Only import the GUI after its dependencies have been installed.
+    from main import MainWindow
 
     app.processEvents()
     step(0.94, "Almost ready…")
@@ -239,6 +249,7 @@ def main():
         _run_with_splash()
 
     except Exception:
+        logger.exception("VueOSD failed to start")
         _hta_close()
         _show_error("VueOSD failed to start:\n\n"
                     + traceback.format_exc())

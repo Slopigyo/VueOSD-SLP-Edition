@@ -1,9 +1,18 @@
 import unittest
+from typing import TypeVar
 
 from _widget_primitives import _format_value
-from osd_decoder import extract_value, extract_gps_coords
+from osd_decoder import extract_gps_coords, extract_value
 from osd_parser import OsdFile, OsdFrame
 from widgets import TelemetryFrame, Widget, _get_widget_value
+
+_T = TypeVar('_T')
+
+
+def _required(value: _T | None) -> _T:
+    if value is None:
+        raise AssertionError('Expected a decoded telemetry value, got None')
+    return value
 
 
 def _place(rows, cols, *placements):
@@ -35,7 +44,7 @@ class WidgetSmoothingTest(unittest.TestCase):
         frame = OsdFrame(0, 0, grid, 5, 1)
 
         self.assertAlmostEqual(
-            extract_value(frame, "osd_current_a", "ArduPilot"), 4.2, places=6)
+            _required(extract_value(frame, "osd_current_a", "ArduPilot")), 4.2, places=6)
 
     def test_zero_percent_uses_unsmoothed_current_frame_value(self):
         osd = OsdFile(
@@ -76,7 +85,7 @@ class WidgetSmoothingTest(unittest.TestCase):
         )
 
         self.assertEqual(telemetry._lookahead_ms(3.0, 100.0), 405)
-        self.assertGreater(telemetry.get_osd_visual_value("osd_speed_kmh", 3.0), 50.0)
+        self.assertGreater(_required(telemetry.get_osd_visual_value("osd_speed_kmh", 3.0)), 50.0)
 
     def test_widget_text_stays_raw_while_geometry_smooths(self):
         osd = OsdFile(
@@ -104,9 +113,9 @@ class WidgetSmoothingTest(unittest.TestCase):
         geom_value, text_value, _unit, fmt = _get_widget_value(telemetry, widget)
 
         # Geometry uses the smoothed/lookahead value...
-        self.assertGreater(float(geom_value), 50.0)
+        self.assertGreater(float(_required(geom_value)), 50.0)
         # ...but the numeric label stays on the exact current OSD frame value.
-        self.assertEqual(float(text_value), 0.0)
+        self.assertEqual(float(_required(text_value)), 0.0)
         self.assertEqual(_format_value(text_value, fmt, fmt), "0")
 
     def test_disabled_smoothing_text_and_geometry_match_raw(self):
@@ -127,8 +136,8 @@ class WidgetSmoothingTest(unittest.TestCase):
 
         geom_value, text_value, _unit, _fmt = _get_widget_value(telemetry, widget)
 
-        self.assertEqual(float(geom_value), 10.0)
-        self.assertEqual(float(text_value), 10.0)
+        self.assertEqual(float(_required(geom_value)), 10.0)
+        self.assertEqual(float(_required(text_value)), 10.0)
 
     def test_visual_value_falls_back_without_osd_file_or_time(self):
         frame = speed_frame(0, 0, "42")
@@ -158,8 +167,8 @@ class WidgetSmoothingTest(unittest.TestCase):
         fast_tf = TelemetryFrame(osd_frame=fast.frame_at_time(t),
                                  firmware="ArduPilot", osd_file=fast, osd_time_ms=t)
 
-        slow_v = slow_tf.get_osd_visual_value("osd_speed_kmh", 3.0)
-        fast_v = fast_tf.get_osd_visual_value("osd_speed_kmh", 3.0)
+        slow_v = _required(slow_tf.get_osd_visual_value("osd_speed_kmh", 3.0))
+        fast_v = _required(fast_tf.get_osd_visual_value("osd_speed_kmh", 3.0))
 
         # A separate OsdFile must not read another file's cached track.
         self.assertAlmostEqual(slow_v, 0.0, places=6)
@@ -210,9 +219,9 @@ class WidgetSmoothingTest(unittest.TestCase):
                 osd_file=osd,
                 osd_time_ms=t,
             )
-            values.append(telemetry.get_osd_visual_value("osd_speed_kmh", 10.0))
+            values.append(_required(telemetry.get_osd_visual_value("osd_speed_kmh", 10.0)))
 
-        for prev, current, nxt in zip(values, values[1:], values[2:]):
+        for prev, current, nxt in zip(values, values[1:], values[2:], strict=False):
             self.assertFalse(
                 abs(current - prev) > 0.05
                 and abs(nxt - current) > 0.05
@@ -247,15 +256,14 @@ class BetaflightOsdDecodeTest(unittest.TestCase):
                        (10, 36, [0x75, 0x32, 0x2E, 0x39, 0x9F]),   # "<up>2.9<MPS>"
                        (15, 4,  [0x31, 0x34, 0x39, 0x57]))          # "149W"
         self.assertAlmostEqual(
-            extract_value(frame, "osd_vspeed_ms", "Betaflight"), 2.9, places=6)
+            _required(extract_value(frame, "osd_vspeed_ms", "Betaflight")), 2.9, places=6)
         self.assertEqual(extract_value(frame, "osd_power_w", "Betaflight"), 149)
 
     def test_extract_gps_coords_from_direction_glyphs(self):
         lat = [0x89] + [ord(c) for c in "50.0346578"]
         lon = [0x98] + [ord(c) for c in "19.9916804"]
         frame = _place(20, 53, (17, 3, lat), (18, 3, lon))
-        pt = extract_gps_coords(frame)
-        self.assertIsNotNone(pt)
+        pt = _required(extract_gps_coords(frame))
         self.assertAlmostEqual(pt[0], 50.0346578, places=6)
         self.assertAlmostEqual(pt[1], 19.9916804, places=6)
 
@@ -276,6 +284,7 @@ class MapTileUnderlayTest(unittest.TestCase):
         x3, y3 = T._lonlat_to_pixel(51.0, 19.0, 14)   # further north → smaller y
         self.assertGreater(x2, x1)
         self.assertAlmostEqual(y1, y2, places=3)
+        self.assertAlmostEqual(x3, x1, places=3)
         self.assertLess(y3, y1)
 
     def test_choose_zoom_fits_bbox(self):
@@ -296,6 +305,7 @@ class MapTileUnderlayTest(unittest.TestCase):
 
     def test_offline_build_returns_none(self):
         import time as _time
+
         import _widget_map_tiles as T
         T._MEM_TILES.clear()
         T._FAILED.clear()

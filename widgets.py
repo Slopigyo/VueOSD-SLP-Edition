@@ -17,28 +17,35 @@ from __future__ import annotations
 
 import bisect
 import weakref
-from dataclasses import dataclass, field, asdict
-from typing import Any, Optional
+from dataclasses import asdict, dataclass, field
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-try:
+if TYPE_CHECKING:
     from PIL import Image
-    PIL_OK = True
-except ImportError:
-    PIL_OK = False
+else:
+    try:
+        from PIL import Image
+    except ImportError:
+        Image = None
 
-from osd_decoder import (
-    extract_value as _osd_extract,
-    OSD_FIELD_REGISTRY,
-    build_slim_digit_map as _build_slim_digit_map,
-)
+import _widget_map
 from _widget_draw import (
-    _draw_digital, _draw_bar, _draw_gauge, _draw_semicircle,
-    _draw_tickdial, _draw_ring, _draw_analog,
+    _draw_analog,
+    _draw_bar,
+    _draw_digital,
+    _draw_gauge,
+    _draw_ring,
+    _draw_semicircle,
+    _draw_tickdial,
 )
-from _widget_map import _draw_map, invalidate_track_caches  # noqa: F401 (re-exported)
+from osd_decoder import OSD_FIELD_REGISTRY
+from osd_decoder import build_slim_digit_map as _build_slim_digit_map
+from osd_decoder import extract_value as _osd_extract
 
+PIL_OK = Image is not None
+invalidate_track_caches = _widget_map.invalidate_track_caches
 
 OSD_WIDGET_MAX_GAP_MS = 1500
 OSD_WIDGET_FILTER_STEP_MS = 16
@@ -68,7 +75,7 @@ class Widget:
     enabled: bool  = True
 
     @classmethod
-    def from_dict(cls, d: dict) -> "Widget":
+    def from_dict(cls, d: dict) -> Widget:
         type_   = str(d.get("type", "digital"))
         source_ = str(d.get("source", "altitude_m"))
         # Migrate: older saves stored type="map" with a regular telemetry source.
@@ -109,7 +116,7 @@ def widgets_from_list(items: list) -> list[Widget]:
 # Each entry: (key, display_name, attribute_on_TelemetryData, unit_string, default_fmt)
 # attr=None means OSD-derived (decoded via osd_decoder).
 
-_SRT_SOURCES: list[tuple[str, str, Optional[str], str, str]] = [
+_SRT_SOURCES: list[tuple[str, str, str | None, str, str]] = [
     ("altitude_m",  "Altitude (SRT)",       "altitude_m",  "m",    "{:.0f}"),
     ("distance_m",  "Distance (SRT)",       "distance_m",  "m",    "{:.0f}"),
     ("voltage_v",   "Voltage (SRT)",        "voltage_v",   "V",    "{:.1f}"),
@@ -124,15 +131,15 @@ _SRT_SOURCES: list[tuple[str, str, Optional[str], str, str]] = [
     ("freq_mhz",    "Frequency",            "freq_mhz",    "MHz",  "{:.0f}"),
 ]
 
-_OSD_SOURCES: list[tuple[str, str, Optional[str], str, str]] = [
+_OSD_SOURCES: list[tuple[str, str, str | None, str, str]] = [
     (key, name, None, unit, fmt) for key, name, unit, fmt in OSD_FIELD_REGISTRY
 ]
 
-WIDGET_DATA_SOURCES: list[tuple[str, str, Optional[str], str, str]] = (
+WIDGET_DATA_SOURCES: list[tuple[str, str, str | None, str, str]] = (
     _SRT_SOURCES + _OSD_SOURCES + [("gps_track", "Map (GPS trace)", None, "", "{}")]
 )
 
-_SOURCE_LOOKUP: dict[str, tuple[Optional[str], str, str]] = {
+_SOURCE_LOOKUP: dict[str, tuple[str | None, str, str]] = {
     key: (attr, unit, fmt) for key, _name, attr, unit, fmt in WIDGET_DATA_SOURCES
 }
 
@@ -157,9 +164,10 @@ class TelemetryFrame:
     ``srt_file`` / ``osd_file`` expose the full telemetry tracks so widgets
     that need whole-track context (e.g. the map) can reach them.
     """
-    __slots__ = ("_srt", "_osd", "_fw", "_osd_cache", "_visual_cache", "_slim_map",
-                 "_slim_key", "osd_time_ms",
-                 "srt_file", "osd_file")
+    __slots__ = (
+        "_fw", "_osd", "_osd_cache", "_slim_key", "_slim_map", "_srt",
+        "_visual_cache", "osd_file", "osd_time_ms", "srt_file",
+    )
 
     def __init__(self, srt_td=None, osd_frame=None, firmware: str = "INAV",
                  osd_font=None, srt_file=None, osd_file=None,
@@ -167,8 +175,8 @@ class TelemetryFrame:
         self._srt = srt_td
         self._osd = osd_frame
         self._fw  = firmware
-        self._osd_cache: dict[str, Optional[float]] = {}
-        self._visual_cache: dict[tuple[str, float], Optional[float]] = {}
+        self._osd_cache: dict[str, float | None] = {}
+        self._visual_cache: dict[tuple[str, float], float | None] = {}
         self._slim_map = _build_slim_digit_map(osd_font) if osd_font is not None else {}
         # Stable, cheap cache token for the slim map. build_slim_digit_map caches
         # per font, so the same map object (and id) recurs across frames; the empty
@@ -187,7 +195,7 @@ class TelemetryFrame:
             return None
         return getattr(self._srt, name, None)
 
-    def get_osd_value(self, key: str) -> Optional[float]:
+    def get_osd_value(self, key: str) -> float | None:
         if self._osd is None:
             return None
         if key in self._osd_cache:
@@ -196,7 +204,7 @@ class TelemetryFrame:
         self._osd_cache[key] = v
         return v
 
-    def get_osd_visual_value(self, key: str, smoothness: float) -> Optional[float]:
+    def get_osd_visual_value(self, key: str, smoothness: float) -> float | None:
         """Return the visual-only OSD value for moving widgets.
 
         0% is deliberately identical to stock v1.7: use the current OSD frame
@@ -217,7 +225,7 @@ class TelemetryFrame:
         return value
 
     @staticmethod
-    def _sample_decoded(times: list[int], vals: list, time_ms: int) -> Optional[float]:
+    def _sample_decoded(times: list[int], vals: list, time_ms: int) -> float | None:
         """Linearly sample pre-decoded per-frame values at ``time_ms``.
 
         Mirrors the old per-call decode+interpolate exactly, but reads from an
@@ -252,10 +260,11 @@ class TelemetryFrame:
         estimated_delay = sample_ms * (1.0 - alpha) / alpha
         return int(max(0, min(OSD_WIDGET_MAX_GAP_MS, round(estimated_delay))))
 
-    def _alpha_beta_visual_value(self, key: str, smoothness: float) -> Optional[float]:
+    def _alpha_beta_visual_value(self, key: str, smoothness: float) -> float | None:
+        time_ms = self.osd_time_ms
         frames = getattr(self.osd_file, "frames", None)
         timestamps = getattr(self.osd_file, "timestamps", None)
-        if not frames or not timestamps:
+        if time_ms is None or not frames or not timestamps:
             return None
         sample_ms = self._median_sample_ms(timestamps)
         lookahead_ms = self._lookahead_ms(smoothness, sample_ms)
@@ -263,10 +272,10 @@ class TelemetryFrame:
         if track is None:
             return None
         track_times, track_values = track
-        target_time = min(int(self.osd_time_ms) + lookahead_ms, track_times[-1])
+        target_time = min(int(time_ms) + lookahead_ms, track_times[-1])
         return self._sample_track(track_times, track_values, target_time)
 
-    def _visual_track(self, key: str, smoothness: float) -> Optional[tuple[list[int], list[float]]]:
+    def _visual_track(self, key: str, smoothness: float) -> tuple[list[int], list[float]] | None:
         frames = getattr(self.osd_file, "frames", None)
         timestamps = getattr(self.osd_file, "timestamps", None)
         if not frames or not timestamps:
@@ -293,7 +302,7 @@ class TelemetryFrame:
         track_values: list[float] = []
         x = None
         velocity = 0.0
-        last_t = None
+        last_t = start_t
 
         for t in range(start_t, end_t + OSD_WIDGET_FILTER_STEP_MS,
                        OSD_WIDGET_FILTER_STEP_MS):
@@ -301,8 +310,7 @@ class TelemetryFrame:
             measurement = self._sample_decoded(frame_times, frame_vals, t)
             if measurement is None:
                 if x is not None:
-                    dt_ms = (t - last_t) if last_t is not None else OSD_WIDGET_FILTER_STEP_MS
-                    dt_s = max(0.001, dt_ms / 1000.0)
+                    dt_s = max(0.001, (t - last_t) / 1000.0)
                     x = x + velocity * dt_s
                     last_t = t
                     track_times.append(t)
@@ -372,7 +380,7 @@ class TelemetryFrame:
 
 # ----- Value resolution ------------------------------------------------------
 
-def _get_value(telemetry: Any, source: str) -> tuple[Optional[float], str, str]:
+def _get_value(telemetry: Any, source: str) -> tuple[float | None, str, str]:
     """Resolve a widget's data source to (value, unit, default_fmt)."""
     info = _SOURCE_LOOKUP.get(source)
     if info is None or telemetry is None:
@@ -387,7 +395,7 @@ def _get_value(telemetry: Any, source: str) -> tuple[Optional[float], str, str]:
 
 
 def _get_widget_value(telemetry: Any,
-                      widget: Widget) -> tuple[Optional[Any], Optional[Any], str, str]:
+                      widget: Widget) -> tuple[Any | None, Any | None, str, str]:
     """Resolve (geometry_value, text_value, unit, fmt) for a widget.
 
     ``geometry_value`` may be visually smoothed for moving widgets; ``text_value``
@@ -439,10 +447,10 @@ def _widget_rect(w: Widget,
         source_h = canvas_h
     sx = (canvas_w - source_w) // 2
     sy = (canvas_h - source_h) // 2
-    ww = max(1, int(round(w.w * source_w)))
-    wh = max(1, int(round(w.h * source_h)))
-    cx = sx + int(round(w.x * source_w))
-    cy = sy + int(round(w.y * source_h))
+    ww = max(1, round(w.w * source_w))
+    wh = max(1, round(w.h * source_h))
+    cx = sx + round(w.x * source_w)
+    cy = sy + round(w.y * source_h)
     rx = cx - ww // 2
     ry = cy - wh // 2
     return rx, ry, ww, wh
@@ -450,13 +458,13 @@ def _widget_rect(w: Widget,
 
 # ----- Public entry points ---------------------------------------------------
 
-def render_widgets_pil(img: "Image.Image",
+def render_widgets_pil(img: Image.Image,
                        widgets: list[Widget],
                        telemetry: Any,
                        source_w: int = 0,
                        source_h: int = 0) -> None:
     """Composite widgets onto a PIL RGBA image in-place (preview path)."""
-    if not PIL_OK or not widgets or telemetry is None:
+    if not PIL_OK or Image is None or not widgets or telemetry is None:
         return
     if img.mode != "RGBA":
         return
@@ -468,7 +476,7 @@ def render_widgets_pil(img: "Image.Image",
         if rx + ww <= 0 or ry + wh <= 0 or rx >= canvas_w or ry >= canvas_h:
             continue
         if w.type in _TELEMETRY_AWARE:
-            _draw_map(img, w, telemetry, rx, ry, ww, wh)
+            _widget_map._draw_map(img, w, telemetry, rx, ry, ww, wh)
             continue
         value, text_value, unit, default_fmt = _get_widget_value(telemetry, w)
         if value is None:
@@ -489,7 +497,7 @@ def blend_widgets_numpy(frame: np.ndarray,
     Renders each widget to a small PIL patch, then alpha-blends into ``frame``
     with Porter-Duff over.
     """
-    if not PIL_OK or not widgets or telemetry is None:
+    if not PIL_OK or Image is None or not widgets or telemetry is None:
         return
     if frame.ndim != 3 or frame.shape[2] != 4:
         return
@@ -506,7 +514,7 @@ def blend_widgets_numpy(frame: np.ndarray,
 
         if w.type in _TELEMETRY_AWARE:
             patch = Image.new("RGBA", (ww, wh), (0, 0, 0, 0))
-            _draw_map(patch, w, telemetry, 0, 0, ww, wh)
+            _widget_map._draw_map(patch, w, telemetry, 0, 0, ww, wh)
         else:
             value, text_value, unit, default_fmt = _get_widget_value(telemetry, w)
             if value is None:

@@ -11,21 +11,46 @@ The pieces it coordinates live in private submodules:
     _player_extract.py   — FrameCache (distance-based eviction)
     _player_playback.py  — plan_frame pacing decision + PlaybackEngine
 
-VideoCanvas, Timeline, TransportBar and _SL_MAX stay importable from here.
+VideoCanvas, Timeline, TransportBar, _SL_MAX and plan_frame stay importable from here.
 """
 
-import threading, subprocess
+import logging
+import subprocess
+import threading
 
-from PyQt6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton
 from PyQt6.QtCore import QTimer
+from PyQt6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
+import _player_playback
 from _player_common import _SL_MAX, rawvideo_cmd, rgba_from_rgb24
-from _player_views import VideoCanvas, Timeline, TransportBar
 from _player_extract import FrameCache
-from _player_playback import PlaybackEngine, plan_frame
+from _player_views import Timeline, TransportBar, VideoCanvas
+from _qt_compat import WidgetBase
 from subprocess_utils import _hidden_popen
 from video_processor import find_ffmpeg, get_frame_pts
-from osd_renderer import OsdRenderConfig, render_osd_frame, render_fallback
+
+PlaybackEngine = _player_playback.PlaybackEngine
+plan_frame = _player_playback.plan_frame
+
+_log = logging.getLogger(__name__)
+
+
+def _read_frame_bytes(proc: subprocess.Popen[bytes], nbytes: int, timeout: int) -> bytes:
+    """Read one extraction frame and reap FFmpeg even if the pipe fails."""
+    stdout = proc.stdout
+    try:
+        if stdout is None:
+            raise subprocess.SubprocessError("FFmpeg did not open the frame pipe")
+        data = stdout.read(nbytes)
+        proc.wait(timeout=timeout)
+        return data
+    except (OSError, ValueError, subprocess.SubprocessError):
+        proc.kill()
+        proc.wait(timeout=timeout)
+        raise
+    finally:
+        if stdout is not None:
+            stdout.close()
 
 
 # ─── PlayerController ─────────────────────────────────────────────────────────
@@ -255,8 +280,8 @@ class PlayerController:
         if prev is not None and prev.poll() is None:
             try:
                 prev.kill()
-            except Exception:
-                pass
+            except OSError:
+                _log.debug("Could not stop previous frame extraction", exc_info=True)
         self._extract_proc = None
 
         cap = 480 if self._drag_active else 1080
@@ -271,8 +296,7 @@ class PlayerController:
                     cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                 )
                 self._extract_proc = proc
-                data = proc.stdout.read(nbytes)
-                proc.wait(timeout=20)
+                data = _read_frame_bytes(proc, nbytes, timeout=20)
                 img = rgba_from_rgb24(data, scale_w, scale_h)
                 if img is not None:
                     self.cached_frames[pct] = img
@@ -281,8 +305,8 @@ class PlayerController:
                     def _ready(p=pct):
                         self._show_pct(p)
                     QTimer.singleShot(0, _ready)
-            except Exception:
-                pass
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+                _log.debug("Frame extraction failed at %s", pct, exc_info=True)
 
         threading.Thread(target=_run, daemon=True).start()
 
@@ -329,14 +353,13 @@ class PlayerController:
                 proc = _hidden_popen(
                     cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                 )
-                data = proc.stdout.read(nbytes)
-                proc.wait(timeout=15)
+                data = _read_frame_bytes(proc, nbytes, timeout=15)
                 img = None if self._prefetch_stop else rgba_from_rgb24(data, scale_w, scale_h)
                 if img is not None:
                     self.cached_frames[pct] = img
                     self.timeline.add_cached(pct / _SL_MAX)
-            except Exception:
-                pass
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+                _log.debug("Frame prefetch failed at %s", pct, exc_info=True)
 
     # ── Playback ──────────────────────────────────────────────────────────────
 
@@ -484,7 +507,7 @@ class PlayerController:
 
 # ─── PlayerPanel ──────────────────────────────────────────────────────────────
 
-class PlayerPanel(QWidget):
+class PlayerPanel(WidgetBase):
     """Container widget: VideoCanvas + Timeline + TransportBar.
 
     Drop-in replacement for the old centre panel's player area.

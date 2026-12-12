@@ -4,11 +4,24 @@
 Animated splash screen — plays splash_anim.gif while the app (or installer) loads.
 """
 
-import os, sys, random
-from PyQt6.QtWidgets import QWidget, QApplication
-from PyQt6.QtCore    import Qt, QTimer, QRectF, QSize, pyqtSignal
-from PyQt6.QtGui     import (QPainter, QColor, QLinearGradient, QPen,
-                              QBrush, QFont, QPainterPath, QPixmap, QIcon)
+import os
+import random
+
+from PyQt6.QtCore import QRectF, Qt, QTimer
+from PyQt6.QtGui import (
+    QBrush,
+    QColor,
+    QFont,
+    QIcon,
+    QLinearGradient,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QPixmap,
+)
+from PyQt6.QtWidgets import QApplication
+
+from _qt_compat import WidgetBase, pyqtSignal
 
 W, H      = 560, 460
 GIF_SIZE  = 260
@@ -54,7 +67,7 @@ _FUNNY = [
 ]
 
 
-class SplashScreen(QWidget):
+class SplashScreen(WidgetBase):
     closed = pyqtSignal()
 
     def __init__(self):
@@ -83,23 +96,19 @@ class SplashScreen(QWidget):
                                 "assets", "splash_anim.gif")
         if os.path.exists(gif_path):
             try:
-                from PIL import Image
-                gif = Image.open(gif_path)
-                frame_i = 0
-                while True:
-                    gif.seek(frame_i)
-                    frame_delay = gif.info.get("duration", 50)
-                    rgba = gif.convert("RGBA").resize(
-                        (GIF_SIZE, GIF_SIZE), Image.LANCZOS)
-                    data = rgba.tobytes("raw", "RGBA")
-                    from PyQt6.QtGui import QImage
-                    qi = QImage(data, GIF_SIZE, GIF_SIZE,
-                                QImage.Format.Format_RGBA8888).copy()
-                    self._frames.append((QPixmap.fromImage(qi), frame_delay))
-                    frame_i += 1
-            except EOFError:
-                pass
-            except Exception:
+                from PIL import Image, ImageSequence
+                from PyQt6.QtGui import QImage
+
+                with Image.open(gif_path) as gif:
+                    for frame in ImageSequence.Iterator(gif):
+                        frame_delay = frame.info.get("duration", 50)
+                        rgba = frame.convert("RGBA").resize(
+                            (GIF_SIZE, GIF_SIZE), Image.Resampling.LANCZOS)
+                        data = rgba.tobytes("raw", "RGBA")
+                        qi = QImage(data, GIF_SIZE, GIF_SIZE,
+                                    QImage.Format.Format_RGBA8888).copy()
+                        self._frames.append((QPixmap.fromImage(qi), frame_delay))
+            except (ImportError, OSError, ValueError, EOFError, SyntaxError):
                 self._frames = []
 
         ico = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "icon.png")

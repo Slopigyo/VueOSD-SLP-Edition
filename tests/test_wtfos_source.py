@@ -63,7 +63,8 @@ class WtfosSourceTest(unittest.TestCase):
                 self._reload_font = Mock()
                 self._refresh_preview = Mock()
                 self._refresh_map_box = Mock()
-
+                self._sync_region_overlay = Mock()
+                self._hide_regions: list[tuple[int, int, int, int]] = []
                 self.wtfos_status = main.QLabel(self)
                 self.hd_check = main.QCheckBox(self)
                 self.wtfos_hd_folder = main.QCheckBox(self)
@@ -72,7 +73,8 @@ class WtfosSourceTest(unittest.TestCase):
                 self.wtfos_hd_folder.hide()
                 self.wtfos_status.hide()
 
-
+            _project_state_path = main.MainWindow._project_state_path
+            _load_project_state = main.MainWindow._load_project_state
             _load_osd = main.MainWindow._load_osd
             _clear_osd = main.MainWindow._clear_osd
             _show_wtfos_result = main.MainWindow._show_wtfos_result
@@ -160,6 +162,13 @@ class WtfosSourceTest(unittest.TestCase):
         self.load("flight.osd")
         self.assert_result("review", (30, 15))
 
+    def test_bad_hide_regions_do_not_discard_valid_rectangles(self):
+        sidecar = self.root / "flight.mp4.vueosd.json"
+        regions = [[0, 1, 2, 3], [1], None, [1, None, 2, 3], "1234", [4, 5, 6, 7]]
+        sidecar.write_text(json.dumps({"hide_regions": regions}), encoding="utf-8")
+        self.view._load_project_state(str(self.root / "flight.mp4"))
+        self.assertEqual(self.view._hide_regions, [(0, 1, 2, 3), (4, 5, 6, 7)])
+        self.view._sync_region_overlay.assert_called_once_with()
 
     def test_invalid_selection_clears_last_flight(self):
         self.load("known/good.osd")

@@ -14,9 +14,10 @@ from typing import Any
 
 try:
     from PIL import ImageFont as PILFont
-    PIL_OK = True
 except ImportError:
-    PIL_OK = False
+    PILFont = None
+
+PIL_OK = PILFont is not None
 
 # Bundled widget font: Roboto Mono Medium (500) — clean, even-width digits for
 # numeric readouts. Resolved relative to this module so it works in dev and in
@@ -53,26 +54,22 @@ def _parse_color(spec: str, alpha: int = 255) -> tuple[int, int, int, int]:
 _FONT_CACHE: dict[int, Any] = {}
 
 
-def _font(size: int) -> Any:
-    """Return a cached TrueType font at the requested pixel size.
-
-    Prefers the bundled Roboto Mono Medium; falls back to system Arial /
-    DejaVu and finally PIL's built-in default if none are available.
-    """
+def _font(size: int) -> Any | None:
+    """Try bundled, system and Pillow default fonts, or return None for no text."""
+    if PILFont is None:
+        return None
     size = max(6, int(size))
-    if size not in _FONT_CACHE:
-        for loader in (
-            lambda: PILFont.truetype(_BUNDLED_FONT, size),
-            lambda: PILFont.truetype("arial.ttf", size),
-            lambda: PILFont.truetype("DejaVuSans.ttf", size),
-            PILFont.load_default,
-        ):
-            try:
-                _FONT_CACHE[size] = loader()
-                break
-            except Exception:
-                continue
-    return _FONT_CACHE[size]
+    if size in _FONT_CACHE:
+        return _FONT_CACHE[size]
+
+    for path in (_BUNDLED_FONT, "arial.ttf", "DejaVuSans.ttf", None):
+        try:
+            font = PILFont.truetype(path, size) if path is not None else PILFont.load_default()
+        except (ImportError, OSError, ValueError):
+            continue
+        _FONT_CACHE[size] = font
+        return font
+    return None
 
 
 def _format_value(value: Any, fmt: str, fallback_fmt: str) -> str:

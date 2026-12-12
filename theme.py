@@ -27,8 +27,11 @@ Colour token guide
   icon        Icon tint colour
 """
 
-import json, os
+import json
+import logging
+import os
 
+logger = logging.getLogger(__name__)
 _FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "theme_custom.json")
 
 # ── Built-in defaults ─────────────────────────────────────────────────────────
@@ -121,20 +124,22 @@ def load():
     global _dark, _light
     _dark  = dict(DARK_DEFAULT)
     _light = dict(LIGHT_DEFAULT)
-    if not os.path.exists(_FILE):
-        return
     try:
-        data = json.loads(open(_FILE, encoding="utf-8").read())
-        if "dark"  in data:
-            for k, v in data["dark"].items():
-                if k in _dark and _is_hex(v):
-                    _dark[k] = v
-        if "light" in data:
-            for k, v in data["light"].items():
-                if k in _light and _is_hex(v):
-                    _light[k] = v
-    except Exception:
-        pass   # silently ignore corrupt file — defaults remain
+        with open(_FILE, encoding="utf-8") as f:
+            data = json.load(f)
+    except FileNotFoundError:
+        return
+    except (OSError, ValueError) as exc:
+        logger.warning("Cannot load custom theme, using defaults: %s", exc)
+        return
+    if not isinstance(data, dict):
+        return
+    for name, palette in (("dark", _dark), ("light", _light)):
+        colors = data.get(name)
+        if isinstance(colors, dict):
+            for key, color in colors.items():
+                if key in palette and _is_hex(color):
+                    palette[key] = color
 
 
 def save(dark: dict, light: dict):
@@ -142,8 +147,8 @@ def save(dark: dict, light: dict):
     global _dark, _light
     _dark  = {k: v for k, v in dark.items()  if _is_hex(v)}
     _light = {k: v for k, v in light.items() if _is_hex(v)}
-    data = json.dumps({"dark": _dark, "light": _light}, indent=2)
-    open(_FILE, "w", encoding="utf-8").write(data)
+    with open(_FILE, "w", encoding="utf-8") as f:
+        json.dump({"dark": _dark, "light": _light}, f, indent=2)
 
 
 def reset():
@@ -151,9 +156,12 @@ def reset():
     global _dark, _light
     _dark  = dict(DARK_DEFAULT)
     _light = dict(LIGHT_DEFAULT)
-    if os.path.exists(_FILE):
-        try: os.remove(_FILE)
-        except: pass
+    try:
+        os.remove(_FILE)
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        logger.warning("Cannot remove custom theme: %s", exc)
 
 
 def _is_hex(v: str) -> bool:

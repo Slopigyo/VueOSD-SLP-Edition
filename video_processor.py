@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2024-2025 VueOSD — https://github.com/wkumik/Digital-FPV-OSD-Tool
-import sys
 """
 video_processor.py  –  Render OSD + SRT overlay onto video.
 
@@ -27,30 +26,37 @@ GPU encoder priority (auto-detected at startup):
   macOS:   h264_videotoolbox
 """
 
-import subprocess
-import shutil
-import os
 import json
+import logging
+import os
+import shutil
+import subprocess
+import tempfile
 import threading
 import time
-import tempfile
-from dataclasses import dataclass, replace as _dc_replace
+from collections.abc import Callable
+from contextlib import suppress
+from dataclasses import dataclass
+from dataclasses import replace as _dc_replace
 from functools import partial
-from typing import Optional, Callable
+from typing import IO, Any
 
 try:
     from PIL import Image
-    PIL_OK = True
 except ImportError:
-    PIL_OK = False
+    Image = None
+
+PIL_OK = Image is not None
+logger = logging.getLogger(__name__)
 
 from pathlib import Path
+
+from font_loader import load_font
+from osd_parser import GRID_COLS, GRID_ROWS, WtfosValidationError, parse_osd
+from osd_renderer import OsdRenderConfig, OsdRenderer, _draw_srt_bar
+from srt_parser import parse_srt
 from subprocess_utils import _hidden_popen, _hidden_run
-from osd_renderer import OsdRenderer, OsdRenderConfig, _draw_srt_bar
-from osd_parser   import parse_osd, GRID_COLS, GRID_ROWS, WtfosValidationError
-from srt_parser   import parse_srt
-from widgets      import TelemetryFrame
-from font_loader  import load_font
+from widgets import TelemetryFrame, Widget
 
 
 @dataclass
@@ -78,16 +84,17 @@ class ColorTransConfig:
 
 # ── 3D LUT generation ────────────────────────────────────────────────────────
 
-import numpy as np
 import hashlib
+
+import numpy as np
 
 # Precomputed BT.709 inverse color matrix rows (from HLSL shader)
 _INV_ROW0 = np.array([1.17866031,  0.17460893,  0.01571472])
 _INV_ROW1 = np.array([-0.11147506, 1.55408099, -0.07362197])
 _INV_ROW2 = np.array([0.03243649,  0.11275820,  1.22378927])
 
-_lut_cache_hash: Optional[str] = None
-_lut_cache_path: Optional[str] = None
+_lut_cache_hash: str | None = None
+_lut_cache_path: str | None = None
 
 
 def _colortrans_hash(cc: ColorTransConfig) -> str:
@@ -197,7 +204,7 @@ def generate_colortrans_lut(cc: ColorTransConfig, path: str) -> str:
 
 # ── libplacebo detection ──────────────────────────────────────────────────────
 
-_libplacebo_cache: Optional[bool] = None
+_libplacebo_cache: bool | None = None
 
 
 def detect_libplacebo(ffmpeg_path: str) -> bool:
@@ -209,7 +216,7 @@ def detect_libplacebo(ffmpeg_path: str) -> bool:
         _, out, _ = _run_with_hard_timeout(
             [ffmpeg_path, "-filters", "-hide_banner"], timeout_s=8)
         _libplacebo_cache = "libplacebo" in out.decode("utf-8", errors="replace")
-    except Exception:
+    except (OSError, subprocess.SubprocessError):
         _libplacebo_cache = False
     return _libplacebo_cache
 
@@ -223,9 +230,8 @@ def _build_color_vf(cc: ColorTransConfig, ffmpeg_path: str, tmp_dir: str) -> str
         return p.replace("\\", "/").replace(":", "\\:")
 
     # GLSL shader via libplacebo (applied first)
-    if cc.glsl_shader and os.path.isfile(cc.glsl_shader):
-        if detect_libplacebo(ffmpeg_path):
-            parts.append(f"libplacebo=custom_shader_path='{_esc(cc.glsl_shader)}'")
+    if cc.glsl_shader and os.path.isfile(cc.glsl_shader) and detect_libplacebo(ffmpeg_path):
+        parts.append(f"libplacebo=custom_shader_path='{_esc(cc.glsl_shader)}'")
 
     # Built-in LUT
     if cc.enabled:
@@ -240,13 +246,13 @@ def _build_color_vf(cc: ColorTransConfig, ffmpeg_path: str, tmp_dir: str) -> str
 class ProcessingConfig:
     input_video:  str
     output_video: str
-    osd_file:     Optional[str]  = None
-    srt_file:     Optional[str]  = None
+    osd_file:     str | None  = None
+    srt_file:     str | None  = None
     codec:        str   = "libx264"
     crf:          int   = 23
     preset:       str   = "medium"
-    font_folder:  Optional[str]  = None
-    prefer_hd:    Optional[bool] = None  # Font override; None uses the parsed OSD metadata
+    font_folder:  str | None  = None
+    prefer_hd:    bool | None = None  # Font override; None uses the parsed OSD metadata
     scale:        float = 1.0
     offset_x:     int   = 0
     offset_y:     int   = 0
@@ -254,18 +260,18 @@ class ProcessingConfig:
     srt_opacity:   float = 0.6   # SRT bar background opacity
     srt_scale:     float = 1.0   # SRT bar size multiplier (0.75–2.0)
     use_hw:        bool  = False
-    bitrate_mbps:  float = None   # if set, use -b:v instead of -crf
+    bitrate_mbps:  float | None = None   # if set, use -b:v instead of -crf
     trim_start:    float = 0.0    # seconds, 0 = beginning
     trim_end:      float = 0.0    # seconds, 0 = end of file
     upscale_target: str  = ""     # "" = no upscale | "1440p" | "2.7k" | "4k"
     osd_data:      object = None  # pre-parsed OsdFile (e.g. P1 embedded OSD)
     osd_offset_ms: int   = 0     # Manual OSD sync offset (ms); positive = OSD forward
-    srt_enabled_fields: Optional[set] = None  # SRT field keys to show; None = all
-    hide_regions: list = None  # List of (r0,c0,r1,c1) OSD grid rects to blank
-    color_config: Optional[ColorTransConfig] = None  # Color correction settings
+    srt_enabled_fields: set[str] | None = None  # SRT field keys to show; None = all
+    hide_regions: list[tuple[int, int, int, int]] | None = None
+    color_config: ColorTransConfig | None = None  # Color correction settings
     transparent_export: bool = False  # Chroma-key export (OSD on magenta, .mp4)
     target_aspect: str = ""           # "" = source | "16:9" | "4:3" | "21:9" | "1:1" | "9:16"
-    widgets:      list = None         # List of widgets.Widget instances to overlay
+    widgets:      list[Widget] | None = None
     show_osd_grid: bool = True        # When False, MSP glyph grid is suppressed
                                       # (widgets + SRT bar still render).
     firmware:     str  = "INAV"       # FC type for OSD glyph decoding
@@ -283,28 +289,20 @@ _HW_CANDIDATES = [
     ("h264_v4l2m2m",       "hevc_v4l2m2m",       "V4L2 M2M"),
 ]
 
-_hw_probe_cache: Optional[dict] = None   # None = not yet probed; {} = probed, no GPU
+_hw_probe_cache: dict[str, Any] | None = None  # None = not yet probed; {} = probed, no GPU
 
 
 def _run_with_hard_timeout(cmd, timeout_s=5):
     """Run a subprocess with a hard kill after timeout_s seconds.
     Returns (returncode, stdout_bytes, stderr_bytes) or raises TimeoutError."""
-    import subprocess as _sp
-    kwargs = {}
-    if sys.platform == "win32":
-        si = _sp.STARTUPINFO()
-        si.dwFlags |= _sp.STARTF_USESHOWWINDOW
-        si.wShowWindow = _sp.SW_HIDE
-        kwargs["startupinfo"] = si
-        kwargs["creationflags"] = 0x08000000  # CREATE_NO_WINDOW
-    proc = _sp.Popen(cmd, stdout=_sp.PIPE, stderr=_sp.PIPE, **kwargs)
+    proc = _hidden_popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     try:
         out, err = proc.communicate(timeout=timeout_s)
         return proc.returncode, out, err
-    except _sp.TimeoutExpired:
+    except subprocess.TimeoutExpired as exc:
         proc.kill()
         proc.communicate()   # drain pipes after kill
-        raise TimeoutError(f"process timed out after {timeout_s}s")
+        raise TimeoutError(f"process timed out after {timeout_s}s") from exc
 
 
 # Phrases in ffmpeg stderr that definitively mean "no GPU device present".
@@ -328,7 +326,7 @@ _NO_DEVICE_PHRASES = [
 ]
 
 
-def detect_hw_encoder(ffmpeg: str) -> Optional[dict]:
+def detect_hw_encoder(ffmpeg: str) -> dict[str, Any] | None:
     """
     Detect a working hardware encoder via a short test encode.
 
@@ -355,7 +353,7 @@ def detect_hw_encoder(ffmpeg: str) -> Optional[dict]:
         _, out, _ = _run_with_hard_timeout(
             [ffmpeg, "-encoders", "-hide_banner"], timeout_s=8)
         compiled = set(out.decode("utf-8", errors="replace").split())
-    except Exception:
+    except (OSError, subprocess.SubprocessError):
         compiled = set()
 
     for h264, h265, name in _HW_CANDIDATES:
@@ -392,7 +390,7 @@ def detect_hw_encoder(ffmpeg: str) -> Optional[dict]:
             # Timed out — CUDA/driver failed to initialise even in 20 s.
             # This is a genuine "no working GPU" signal.
             continue
-        except Exception:
+        except (OSError, subprocess.SubprocessError):
             continue
 
         if rc == 0:
@@ -418,7 +416,7 @@ def detect_hw_encoder(ffmpeg: str) -> Optional[dict]:
     return None
 
 
-def find_ffmpeg() -> Optional[str]:
+def find_ffmpeg() -> str | None:
     ffmpeg = shutil.which("ffmpeg")
     if ffmpeg:
         return ffmpeg
@@ -430,7 +428,7 @@ def find_ffmpeg() -> Optional[str]:
     return None
 
 
-def _find_ffprobe() -> Optional[str]:
+def _find_ffprobe() -> str | None:
     """Return ffprobe path from PATH or alongside ffmpeg, or None if not found."""
     ffprobe = shutil.which("ffprobe")
     if not ffprobe:
@@ -442,7 +440,7 @@ def _find_ffprobe() -> Optional[str]:
     return ffprobe
 
 
-def get_video_info(video_path: str) -> dict:
+def get_video_info(video_path: str) -> dict[str, Any]:
     ffprobe = _find_ffprobe()
     if not ffprobe:
         return {"error": "ffprobe not found"}
@@ -450,8 +448,10 @@ def get_video_info(video_path: str) -> dict:
            "-show_streams", "-show_format", video_path]
     try:
         result = _hidden_run(cmd, capture_output=True, text=True, timeout=30)
-        data   = json.loads(result.stdout)
-        info   = {}
+        data = json.loads(result.stdout)
+        if not isinstance(data, dict) or not isinstance(data.get("streams", []), list):
+            return {"error": "Invalid ffprobe response"}
+        info = {}
         for stream in data.get("streams", []):
             if stream.get("codec_type") == "video":
                 info["width"]    = stream.get("width", 0)
@@ -474,11 +474,11 @@ def get_video_info(video_path: str) -> dict:
                 info["size_mb"]  = round(
                     int(data.get("format", {}).get("size", 0)) / 1_048_576, 1)
         return info
-    except Exception as e:
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError, AttributeError, OverflowError) as e:
         return {"error": str(e)}
 
 
-def get_frame_pts(video_path: str, trim_start: float = 0.0) -> list:
+def get_frame_pts(video_path: str, trim_start: float = 0.0) -> list[float]:
     """Return per-frame PTS list (seconds relative to trim_start) via ffprobe.
 
     Scans packet metadata first — demux only, no decoding, so it runs at I/O
@@ -492,7 +492,7 @@ def get_frame_pts(video_path: str, trim_start: float = 0.0) -> list:
     if not ffprobe:
         return []
 
-    def _scan(entries: str) -> list:
+    def _scan(entries: str) -> list[float]:
         cmd = [ffprobe, "-v", "error", "-select_streams", "v:0",
                "-show_entries", entries, "-of", "csv=p=0", video_path]
         result = _hidden_run(cmd, capture_output=True, text=True, timeout=60)
@@ -510,7 +510,8 @@ def get_frame_pts(video_path: str, trim_start: float = 0.0) -> list:
             pts = _scan("frame=best_effort_timestamp_time")
         pts.sort()
         return [t - trim_start for t in pts if t >= trim_start]
-    except Exception:
+    except (OSError, ValueError, subprocess.SubprocessError):
+        logger.debug("Could not read frame timestamps; using frame rate", exc_info=True)
         return []
 
 
@@ -550,9 +551,10 @@ class _ProgressHeartbeat:
                 frac = 1.0 - _math.exp(-elapsed / tau)
                 pct = self._start + (self._cap - self._start) * frac
                 try:
-                    self._cb(int(round(pct)), self._msg)
+                    self._cb(round(pct), self._msg)
                 except Exception:
-                    pass
+                    logger.exception("Progress callback failed")
+                    break
                 if self._stop.wait(self._interval):
                     break
         self._thread = threading.Thread(target=_run, daemon=True)
@@ -571,8 +573,10 @@ _STDERR_CAP = 32 * 1024   # keep last 32 KB of ffmpeg stderr
 # same OSD state.  32 entries catches all hot OSD/SRT combinations without
 # accumulating GB of RAM on long videos.
 _CACHE_MAX = 32
+_FrameKey = tuple[int, str, int | tuple[int, int, int]]
 
-def _drain(pipe, store: list):
+
+def _drain(pipe, store: list[str]):
     """Drain a pipe to a list[0] string, capped to avoid unbounded RAM use."""
     chunks = []
     total  = 0
@@ -584,12 +588,18 @@ def _drain(pipe, store: list):
             while total > _STDERR_CAP and chunks:
                 dropped = chunks.pop(0)
                 total  -= len(dropped)
-    except Exception:
-        pass
+    except (OSError, ValueError):
+        logger.debug("FFmpeg stderr was closed while draining", exc_info=True)
     store[0] = b"".join(chunks).decode("utf-8", errors="replace")
 
 
-def _read_exactly(pipe, n: int) -> Optional[bytes]:
+def _encoder_input(proc: subprocess.Popen[bytes]) -> IO[bytes]:
+    if proc.stdin is None:
+        raise RuntimeError("FFmpeg encoder requires a piped stdin")
+    return proc.stdin
+
+
+def _read_exactly(pipe, n: int) -> bytes | None:
     buf = bytearray()
     while len(buf) < n:
         chunk = pipe.read(n - len(buf))
@@ -603,7 +613,7 @@ def _read_exactly(pipe, n: int) -> Optional[bytes]:
 
 def _build_quality_args(
     encoder: str, config: ProcessingConfig, use_vaapi: bool
-) -> "tuple[list, list, list]":
+) -> tuple[list[str], list[str], list[str]]:
     """Return (quality_args, preset_args, pix_fmt_args) for the given encoder.
 
     pix_fmt_args: for hardware encoders the filter_complex format= node already
@@ -675,8 +685,8 @@ def _build_quality_args(
 
 def process_video(
     config: ProcessingConfig,
-    progress_callback: Optional[Callable[[int, str], None]] = None,
-) -> bool:
+    progress_callback: Callable[[int, str], None] | None = None,
+) -> bool | str:
     ffmpeg = find_ffmpeg()
     if not ffmpeg:
         raise FileNotFoundError("FFmpeg not found!\nGet from https://www.gyan.dev/ffmpeg/builds/")
@@ -696,13 +706,20 @@ def process_video(
         except WtfosValidationError:
             # Already logged by the parser. Never substitute a clean export for invalid v1 OSD.
             raise
-        except Exception as e:
-            if progress_callback: progress_callback(0, f"⚠ OSD: {e}")
+        except (OSError, ValueError, OverflowError) as e:
+            if progress_callback:
+                progress_callback(0, f"⚠ OSD: {e}")
+            else:
+                logger.warning("Cannot load OSD: %s", e)
 
     if config.srt_file and os.path.isfile(config.srt_file):
-        try:    srt_data = parse_srt(config.srt_file)
-        except Exception as e:
-            if progress_callback: progress_callback(0, f"⚠ SRT: {e}")
+        try:
+            srt_data = parse_srt(config.srt_file)
+        except (OSError, ValueError, OverflowError) as e:
+            if progress_callback:
+                progress_callback(0, f"⚠ SRT: {e}")
+            else:
+                logger.warning("Cannot load subtitles: %s", e)
 
     if config.font_folder and os.path.isdir(config.font_folder):
         prefer_hd = config.prefer_hd
@@ -712,8 +729,11 @@ def process_video(
             prefer_hd = validation is None or validation.prefer_hd is not False
         try:
             font = load_font(Path(config.font_folder), prefer_hd=prefer_hd)
-        except Exception as e:
-            if progress_callback: progress_callback(0, f"⚠ Font: {e}")
+        except (OSError, ValueError, SyntaxError) as e:
+            if progress_callback:
+                progress_callback(0, f"⚠ Font: {e}")
+            else:
+                logger.warning("Cannot load font: %s", e)
 
     if osd_data is None and srt_data is None:
         return _reencode_only(ffmpeg, config, progress_callback)
@@ -730,7 +750,7 @@ def process_video(
 
     # ── Resolve encoder ────────────────────────────────────────────────────────
     hw_info   = detect_hw_encoder(ffmpeg) if config.use_hw else None
-    use_vaapi = hw_info and hw_info.get("vaapi", False)
+    use_vaapi = bool(hw_info and hw_info.get("vaapi", False))
 
     if hw_info and config.use_hw:
         codec_map = {"libx264": hw_info["h264"], "libx265": hw_info["h265"]}
@@ -857,8 +877,6 @@ def _overlay_pipeline(
     FFmpeg overlays the OSD stream onto the source video and encodes.
     Python never reads or writes a single raw video frame.
     """
-    total_frames = max(1, int(duration * fps))
-
     # ── Aspect-ratio canvas (letter/pillarbox) ────────────────────────────────
     src_w, src_h = width, height
     canvas_w, canvas_h, src_x, src_y = compute_canvas_dims(
@@ -1005,18 +1023,19 @@ def _overlay_pipeline(
     # OSD frames (which are the vast majority) cost only a dict lookup + write.
     # This guarantees frame-perfect sync: pipe frame i always matches video frame i.
 
-    # Frame cache: (osd_index, srt_text) → composited bytes  (see module-level _CACHE_MAX)
-    _frame_cache: dict = {}
+    # (OSD index, subtitle text, widget state) → composited frame bytes.
+    _frame_cache: dict[_FrameKey, bytes] = {}
     report_every = max(1, n_out_frames // 100)
 
     # ffmpeg has launched; the encoder-startup heartbeat can stop now —
     # the per-frame loop will take over the bar.
     _hb.stop()
+    encoder_input = _encoder_input(ffmpeg_proc)
 
     try:
         if not osd_in_window:
             # No OSD data in trim window — single blank frame, FFmpeg pads
-            ffmpeg_proc.stdin.write(bytes(renderer.composite(None, "")))
+            encoder_input.write(bytes(renderer.composite(None, "")))
             if progress_callback:
                 progress_callback(50, f"No OSD in trim window — blank overlay  [{enc_label}]")
         else:
@@ -1066,7 +1085,7 @@ def _overlay_pipeline(
                     _frame_cache[cache_key] = bytes(
                         renderer.composite(osd_frame, srt_text, telemetry=tframe))
 
-                ffmpeg_proc.stdin.write(_frame_cache[cache_key])
+                encoder_input.write(_frame_cache[cache_key])
 
                 if progress_callback and (i % report_every == 0 or i == n_out_frames - 1):
                     pct = min(10 + int((i + 1) / n_out_frames * 80), 90)
@@ -1082,10 +1101,8 @@ def _overlay_pipeline(
             if not isinstance(exc, BrokenPipeError) and getattr(exc, 'errno', None) != _errno.EINVAL:
                 raise   # genuine unexpected OS error — re-raise
     finally:
-        try:
-            ffmpeg_proc.stdin.close()
-        except Exception:
-            pass
+        with suppress(OSError):
+            encoder_input.close()
 
     # Wait for FFmpeg to finish encoding (it may still be processing video)
     if progress_callback:
@@ -1241,15 +1258,16 @@ def _chroma_key_pipeline(
     threading.Thread(target=_drain, args=(ffmpeg_proc.stderr, ffmpeg_stderr),
                      daemon=True).start()
 
-    _frame_cache: dict = {}
+    _frame_cache: dict[_FrameKey, bytes] = {}
     report_every = max(1, n_out_frames // 100)
 
     _hb.stop()
+    encoder_input = _encoder_input(ffmpeg_proc)
 
     try:
         if osd_data and not osd_in_window and not srt_data:
             # Nothing to render — single solid magenta frame
-            ffmpeg_proc.stdin.write(_flatten(renderer.composite(None, "")))
+            encoder_input.write(_flatten(renderer.composite(None, "")))
         else:
             has_widgets = bool(render_cfg.widgets)
             # Smoothed widgets render a different value every frame, so their
@@ -1293,7 +1311,7 @@ def _chroma_key_pipeline(
                     _frame_cache[cache_key] = _flatten(
                         renderer.composite(osd_frame, srt_text, telemetry=tframe))
 
-                ffmpeg_proc.stdin.write(_frame_cache[cache_key])
+                encoder_input.write(_frame_cache[cache_key])
 
                 if progress_callback and (i % report_every == 0 or i == n_out_frames - 1):
                     pct = min(10 + int((i + 1) / n_out_frames * 80), 90)
@@ -1305,10 +1323,8 @@ def _chroma_key_pipeline(
         if not isinstance(exc, BrokenPipeError) and getattr(exc, 'errno', None) != _errno.EINVAL:
             raise
     finally:
-        try:
-            ffmpeg_proc.stdin.close()
-        except Exception:
-            pass
+        with suppress(OSError):
+            encoder_input.close()
 
     if progress_callback:
         progress_callback(92, f"Encoding…  [{enc_label}]")
@@ -1334,7 +1350,8 @@ def _srt_only_pipeline(
     progress_callback,
 ):
     """SRT text bar rendered in Python, piped through the old frame-by-frame path."""
-    total_frames = max(1, int(duration * fps))
+    if Image is None:
+        raise RuntimeError("Pillow is required for the SRT overlay")
     frame_bytes  = width * height * 4
 
     _t_start = config.trim_start if config.trim_start > 0.01 else 0.0
@@ -1375,6 +1392,7 @@ def _srt_only_pipeline(
                                 stderr=subprocess.PIPE, bufsize=0)
     enc_proc = _hidden_popen(encode_cmd, stdin=subprocess.PIPE,
                                 stderr=subprocess.PIPE, bufsize=0)
+    encoder_input = _encoder_input(enc_proc)
     enc_stderr = [""]
     threading.Thread(target=_drain, args=(dec_proc.stderr, [""]), daemon=True).start()
     threading.Thread(target=_drain, args=(enc_proc.stderr, enc_stderr), daemon=True).start()
@@ -1397,9 +1415,9 @@ def _srt_only_pipeline(
                 img = Image.frombuffer("RGBA", (width, height), raw, "raw", "RGBA", 0, 1)
                 out = img.copy()
                 _draw_srt_bar(out, srt_text, opacity=config.srt_opacity, scale=config.srt_scale)
-                enc_proc.stdin.write(out.tobytes())
+                encoder_input.write(out.tobytes())
             else:
-                enc_proc.stdin.write(raw)
+                encoder_input.write(raw)
             frame_idx += 1
             if progress_callback and frame_idx % report_every == 0:
                 pct = min(5 + int(frame_idx / total_trimmed * 93), 98)
@@ -1407,8 +1425,8 @@ def _srt_only_pipeline(
     except BrokenPipeError:
         pass
     finally:
-        try: enc_proc.stdin.close()
-        except Exception: pass
+        with suppress(OSError):
+            encoder_input.close()
 
     dec_proc.wait(); enc_proc.wait()
 

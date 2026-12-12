@@ -16,10 +16,12 @@ _CACHE_MAX = 64
 _MAX_PLAYBACK_LAG_S = 0.35
 
 try:
-    from PIL import Image as PILImage
-    PIL_OK = True
+    from PIL import Image as _Image
 except ImportError:
-    PIL_OK = False
+    _Image = None
+
+PILImage = _Image
+PIL_OK = PILImage is not None
 
 
 def rawvideo_cmd(ffmpeg, video_path, seek_s, scale_w, scale_h,
@@ -44,6 +46,6 @@ def rawvideo_cmd(ffmpeg, video_path, seek_s, scale_w, scale_h,
 def rgba_from_rgb24(data, w, h):
     """bytes -> RGBA PIL image, or None if data is short or PIL is missing."""
     nbytes = w * h * 3
-    if not PIL_OK or not data or len(data) < nbytes:
+    if PILImage is None or not data or len(data) < nbytes:
         return None
     return PILImage.frombytes("RGB", (w, h), data[:nbytes]).convert("RGBA")

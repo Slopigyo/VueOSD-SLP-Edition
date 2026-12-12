@@ -5,65 +5,108 @@ VueOSD — Digital FPV OSD Tool
 Parse and overlay MSP-OSD data onto FPV DVR video footage.
 """
 
-import sys, os, math, threading, subprocess, json
+import json
 import logging
+import math
+import os
+import subprocess
+import sys
+import threading
+from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 # ── Windows: set AppUserModelID so taskbar shows our icon, not Python's ───────
 if sys.platform == "win32":
     try:
         import ctypes
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("VueOSD.OSDTool.1")
-    except Exception:
-        pass
+    except (ImportError, AttributeError, OSError):
+        logger.debug("Cannot set Windows taskbar identity", exc_info=True)
 
-from pathlib import Path
-from typing import Optional
-
-from PyQt6.QtWidgets import (
-    QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
-    QLabel, QPushButton, QFileDialog, QProgressBar, QGroupBox,
-    QCheckBox, QSlider, QComboBox, QGridLayout, QMessageBox,
-    QSizePolicy, QSplitter, QScrollArea, QSpinBox, QFrame,
-    QDialog, QLineEdit, QListWidget, QListWidgetItem, QDoubleSpinBox,
-    QColorDialog,
+from PyQt6.QtCore import Qt, QThread, QTimer
+from PyQt6.QtGui import (
+    QColor,
+    QFont,
+    QIcon,
+    QPainter,
+    QPixmap,
 )
-from PyQt6.QtCore import Qt, QThread, pyqtSignal, QTimer
-from PyQt6.QtGui import (QFont, QPixmap, QImage, QPainter, QColor, QIcon,
-                         QStandardItem, QStandardItemModel)
+from PyQt6.QtWidgets import (
+    QApplication,
+    QCheckBox,
+    QColorDialog,
+    QComboBox,
+    QDialog,
+    QDoubleSpinBox,
+    QFileDialog,
+    QFrame,
+    QGridLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QMainWindow,
+    QMessageBox,
+    QProgressBar,
+    QPushButton,
+    QScrollArea,
+    QSizePolicy,
+    QSlider,
+    QSpinBox,
+    QSplitter,
+    QVBoxLayout,
+    QWidget,
+)
 
-
-from srt_parser    import parse_srt, SrtFile, SRT_FIELDS
-from osd_parser    import parse_osd, OsdFile, GRID_COLS, GRID_ROWS, WtfosValidationError
-from p1_osd_parser import detect_p1, parse_p1_osd, p1_to_osd_file
-from font_loader   import (fonts_by_firmware, load_font,
-                           OsdFont, FIRMWARE_PREFIXES)
-from osd_renderer  import OsdRenderConfig, render_osd_frame, render_fallback
-from widgets       import (Widget, widgets_from_list, WIDGET_DATA_SOURCES,
-                            TelemetryFrame, invalidate_track_caches)
-from video_processor import (ProcessingConfig, ColorTransConfig, process_video,
-                             get_video_info, get_frame_pts, find_ffmpeg,
-                             detect_hw_encoder, detect_libplacebo)
-from splash_screen   import SplashScreen
 import updater
-
+from _qt_compat import WidgetBase, pyqtSignal
+from font_loader import FIRMWARE_PREFIXES, OsdFont, fonts_by_firmware, load_font
+from osd_parser import GRID_COLS, GRID_ROWS, OsdFile, WtfosValidationError, parse_osd
+from osd_renderer import OsdRenderConfig, render_fallback, render_osd_frame
+from p1_osd_parser import detect_p1, p1_to_osd_file, parse_p1_osd
+from splash_screen import SplashScreen
+from srt_parser import SRT_FIELDS, SrtFile, parse_srt
+from video_processor import (
+    ColorTransConfig,
+    ProcessingConfig,
+    detect_hw_encoder,
+    detect_libplacebo,
+    find_ffmpeg,
+    get_frame_pts,
+    get_video_info,
+    process_video,
+)
+from widgets import (
+    WIDGET_DATA_SOURCES,
+    TelemetryFrame,
+    Widget,
+    invalidate_track_caches,
+    widgets_from_list,
+)
 
 try:
     from PIL import Image as PILImage
-    PIL_OK = True
 except ImportError:
-    PIL_OK = False
-
-from subprocess_utils import _hidden_popen
-
+    PILImage = None
 
 # ─── Theme, UI scale, stylesheets, icons ──────────────────────────────────────
-
 # Style constants are rebound by _build_styles() on every theme/scale change —
 # always read them through the module (S.BTN_SEC), never `from ui_style import`.
+import theme as _theme_mod
 import ui_style as S
-from ui_style import _T, _fs, _icon, _icons_dir, _build_styles
-from ui_widgets import (FileRow, DropZone, LabeledSlider, CheckableComboBox,
-                        CollapsibleGroupBox, InfoCard)
+from subprocess_utils import _hidden_popen
+from ui_style import _T, _build_styles, _fs, _icon
+from ui_widgets import (
+    CheckableComboBox,
+    CollapsibleGroupBox,
+    DropZone,
+    FileRow,
+    InfoCard,
+    LabeledSlider,
+)
 
 # ─── Version ──────────────────────────────────────────────────────────────────
 
@@ -76,7 +119,6 @@ _OSD_OFFSET_MS = 0  # persisted OSD sync offset (ms)
 _COLORTRANS_SETTINGS: dict = {}  # loaded from settings.json "colortrans" key
 _WIDGET_SETTINGS:     list = []  # loaded from settings.json "widgets" key
 _WTFOS_HD_FOLDERS: set[str] = set()  # explicitly designated HD-only recording folders
-logger = logging.getLogger(__name__)
 
 
 def _wtfos_folder(osd_path: str) -> str:
@@ -99,20 +141,26 @@ def _load_settings():
     global _OSD_OFFSET_MS, _COLORTRANS_SETTINGS, _WIDGET_SETTINGS, _WTFOS_HD_FOLDERS
     try:
         data = _read_settings()
-        S.set_ui_scale(float(data.get("ui_scale", 1.0)))
+    except (OSError, TypeError, ValueError) as exc:
+        logger.warning("Cannot read settings, using defaults: %s", exc)
+        data = {}
+    try:
+        scale = float(data.get("ui_scale", 1.0))
+        S.set_ui_scale(scale if math.isfinite(scale) and scale > 0 else 1.0)
         _OSD_OFFSET_MS = int(data.get("osd_offset_ms", 0))
-        _COLORTRANS_SETTINGS = data.get("colortrans", {})
-        _WIDGET_SETTINGS     = data.get("widgets", []) or []
-        folders = data.get("wtfos_hd_folders", [])
-        if not isinstance(folders, list):
-            folders = []
-        _WTFOS_HD_FOLDERS = {
-            os.path.normcase(os.path.normpath(p)) for p in folders
-            if isinstance(p, str) and os.path.isabs(p)
-        }
-    except (OSError, TypeError, ValueError, OverflowError) as exc:
-        _WTFOS_HD_FOLDERS = set()
-        logger.warning("Cannot load settings: %s", exc)
+    except (TypeError, ValueError, OverflowError) as exc:
+        logger.warning("Ignoring invalid display settings: %s", exc)
+    color = data.get("colortrans")
+    widgets = data.get("widgets")
+    _COLORTRANS_SETTINGS = color if isinstance(color, dict) else {}
+    _WIDGET_SETTINGS = widgets if isinstance(widgets, list) else []
+    folders = data.get("wtfos_hd_folders", [])
+    if not isinstance(folders, list):
+        folders = []
+    _WTFOS_HD_FOLDERS = {
+        os.path.normcase(os.path.normpath(p)) for p in folders
+        if isinstance(p, str) and os.path.isabs(p)
+    }
 
 
 def _save_settings(**extra):
@@ -155,6 +203,7 @@ class ProcessWorker(QThread):
             warning = result if isinstance(result, str) else ""
             self.finished.emit(True, warning)
         except Exception as e:
+            logger.exception("Video processing failed")
             self.finished.emit(False, str(e))
 
     def stop(self):
@@ -170,7 +219,7 @@ class VideoInfoWorker(QThread):
 
 # ─── Widgets ──────────────────────────────────────────────────────────────────
 
-class RenderBar(QWidget):
+class RenderBar(WidgetBase):
     """Render progress bar — theme-aware, only fills during an active render."""
 
     def __init__(self, parent=None):
@@ -283,6 +332,7 @@ class _UpdateInstallWorker(QThread):
             )
             self.done.emit(None)
         except Exception as e:
+            logger.exception("Update installation failed")
             self.done.emit(str(e))
 
 
@@ -317,6 +367,7 @@ class _FontsDownloadWorker(QThread):
             )
             self.done.emit(None, n)
         except Exception as e:
+            logger.exception("Font installation failed")
             self.done.emit(str(e), 0)
 
 
@@ -325,9 +376,9 @@ class _FontsDownloadWorker(QThread):
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.srt_data:   Optional[SrtFile] = None
-        self.osd_data:   Optional[OsdFile] = None
-        self.font_obj:   Optional[OsdFont] = None
+        self.srt_data:   SrtFile | None = None
+        self.osd_data:   OsdFile | None = None
+        self.font_obj:   OsdFont | None = None
         self.video_frame = None
         self.video_fps:  float = 60.0
         self.video_dur:  float = 0.0
@@ -1181,36 +1232,31 @@ class MainWindow(QMainWindow):
         ccl = _cc_inner  # alias: all remaining widgets go into the inner container
 
         # ── Helper: create a LabeledSlider, connect it, add to layout ──
-        def _slider(attr, label, lo, hi, default, suffix=""):
+        def _slider(label, lo, hi, default, suffix="") -> LabeledSlider:
             s = LabeledSlider(label, lo, hi, default, suffix)
             s.valueChanged.connect(self._on_color_changed)
             ccl.addWidget(s)
-            setattr(self, attr, s)
-
-        # ── Helper: create a QCheckBox, connect it, add to layout ──
-        def _check(attr, label, checked=False):
-            cb = QCheckBox(label)
-            cb.setChecked(checked)
-            cb.setStyleSheet(f"color:{t['text']};font-size:11px;")
-            cb.stateChanged.connect(self._on_color_changed)
-            ccl.addWidget(cb)
-            setattr(self, attr, cb)
+            return s
 
         # Reverse ColorTrans sub-section
-        _check("cc_reverse", "Reverse ColorTrans", checked=True)
-        _slider("cc_yoff",  "Y-offset",  0, 100, 25, "%")
-        _slider("cc_blift", "Blk lift",  0, 100, 20)
+        self.cc_reverse = QCheckBox("Reverse ColorTrans")
+        self.cc_reverse.setChecked(True)
+        self.cc_reverse.setStyleSheet(f"color:{t['text']};font-size:11px;")
+        self.cc_reverse.stateChanged.connect(self._on_color_changed)
+        ccl.addWidget(self.cc_reverse)
+        self.cc_yoff = _slider("Y-offset", 0, 100, 25, "%")
+        self.cc_blift = _slider("Blk lift", 0, 100, 20)
 
         ccl.addWidget(_sep())
 
         # Grading sliders
-        _slider("cc_brightness", "Bright",   -100, 100, 0)
-        _slider("cc_contrast",   "Contrast",  0, 300, 100, "%")
-        _slider("cc_gamma",      "Gamma",     10, 300, 100)
-        _slider("cc_lift",       "Lift",      -100, 100, -15)
-        _slider("cc_gain",       "Gain",      0, 500, 175)
-        _slider("cc_hue",        "Hue",       -180, 180, 0, "°")
-        _slider("cc_sat",        "Satur.",    -100, 100, -22)
+        self.cc_brightness = _slider("Bright", -100, 100, 0)
+        self.cc_contrast = _slider("Contrast", 0, 300, 100, "%")
+        self.cc_gamma = _slider("Gamma", 10, 300, 100)
+        self.cc_lift = _slider("Lift", -100, 100, -15)
+        self.cc_gain = _slider("Gain", 0, 500, 175)
+        self.cc_hue = _slider("Hue", -180, 180, 0, "°")
+        self.cc_sat = _slider("Satur.", -100, 100, -22)
 
         # RGB multipliers — button opens popup dialog
         self._cc_rgb_btn = QPushButton("R / G / B:  1.00 / 1.00 / 1.00")
@@ -1220,9 +1266,11 @@ class MainWindow(QMainWindow):
         ccl.addWidget(self._cc_rgb_btn)
 
         # Hidden sliders for RGB values (no UI inline, edited via popup)
-        for attr in ("cc_r", "cc_g", "cc_b"):
-            s = QSlider(); s.setRange(0, 400); s.setValue(100); s.setVisible(False)
-            setattr(self, attr, s)
+        self.cc_r, self.cc_g, self.cc_b = QSlider(), QSlider(), QSlider()
+        for slider in (self.cc_r, self.cc_g, self.cc_b):
+            slider.setRange(0, 400)
+            slider.setValue(100)
+            slider.setVisible(False)
 
         ccl.addWidget(_sep())
 
@@ -1381,22 +1429,23 @@ class MainWindow(QMainWindow):
         encgl.addLayout(gpu_row)
 
         # Kick off GPU detection in background.
-        _gpu_result = [None]   # None=pending, False=done-no-gpu, dict=done-found
-        _gpu_done   = [False]
+        _gpu_result: list[dict | None] = []  # empty until the worker finishes
 
         def _detect_gpu():
+            result = None
             try:
-                _ffp = find_ffmpeg()
-                _hw  = detect_hw_encoder(_ffp) if _ffp else None
+                ffmpeg = find_ffmpeg()
+                if ffmpeg:
+                    result = detect_hw_encoder(ffmpeg)
             except Exception:
-                _hw = None
-            _gpu_result[0] = _hw if _hw else False
-            _gpu_done[0]   = True
+                logger.exception("GPU detection failed; falling back to CPU encoding")
+            finally:
+                _gpu_result.append(result)
 
         threading.Thread(target=_detect_gpu, daemon=True).start()
 
         def _poll_gpu():
-            if not _gpu_done[0]:
+            if not _gpu_result:
                 return   # still running — poll again next tick
             _poll_timer.stop()
             _hw = _gpu_result[0]
@@ -1550,7 +1599,7 @@ class MainWindow(QMainWindow):
         try:
             aw, ah = (int(p) for p in target.split(":", 1))
             canvas.set_aspect_padding(aw, ah)
-        except Exception:
+        except ValueError:
             canvas.set_aspect_padding(0, 0)
 
     def _current_target_aspect(self) -> str:
@@ -1949,14 +1998,12 @@ class MainWindow(QMainWindow):
 
         # font_lbl — preserve its success/error state colour if already set
         fl_ss = self.font_lbl.styleSheet()
-        if "green" not in fl_ss and t['green'] not in fl_ss:
-            # still in initial/error state — use orange (no font) or current red
-            if "red" not in fl_ss and t['red'] not in fl_ss:
-                self.font_lbl.setStyleSheet(f"color:{t['orange']};font-size:{_fs(10)}px;")
+        if not any(color in fl_ss for color in ("green", t['green'], "red", t['red'])):
+            self.font_lbl.setStyleSheet(f"color:{t['orange']};font-size:{_fs(10)}px;")
 
         # hw_lbl — preserve detected GPU green, only reset if still pending/absent
         hw_text = self.hw_lbl.text()
-        if hw_text.startswith("Detecting") or hw_text.startswith("No GPU") or hw_text == "":
+        if hw_text.startswith(("Detecting", "No GPU")) or hw_text == "":
             self.hw_lbl.setStyleSheet(f"color:{t['muted']};font-size:{_fs(10)}px;")
         elif hw_text.startswith("✓"):
             self.hw_lbl.setStyleSheet(f"color:{t['green']};font-size:{_fs(10)}px;")
@@ -2000,7 +2047,7 @@ class MainWindow(QMainWindow):
             return None
         try:
             return str(Path(p).with_suffix(Path(p).suffix + ".vueosd.json"))
-        except Exception:
+        except (TypeError, ValueError):
             return None
 
     def _load_project_state(self, video_path: str):
@@ -2011,11 +2058,21 @@ class MainWindow(QMainWindow):
             try:
                 with open(sp) as f:
                     loaded = json.load(f) or {}
-            except Exception:
+            except (OSError, ValueError):
                 loaded = {}
-        regions = loaded.get("hide_regions") or []
-        self._hide_regions = [tuple(int(v) for v in r) for r in regions
-                              if isinstance(r, (list, tuple)) and len(r) == 4]
+        if not isinstance(loaded, dict):
+            loaded = {}
+        regions = loaded.get("hide_regions")
+        self._hide_regions = []
+        if isinstance(regions, list):
+            for region in regions:
+                if not isinstance(region, (list, tuple)) or len(region) != 4:
+                    continue
+                try:
+                    r0, c0, r1, c1 = map(int, region)
+                except (TypeError, ValueError, OverflowError):
+                    continue  # One corrupt rectangle must not discard the others.
+                self._hide_regions.append((r0, c0, r1, c1))
         enabled = loaded.get("hide_regions_enabled", True)
         if getattr(self, "hide_enable_check", None):
             self.hide_enable_check.blockSignals(True)
@@ -2036,8 +2093,8 @@ class MainWindow(QMainWindow):
         try:
             with open(sp, "w") as f:
                 json.dump(data, f, indent=2)
-        except Exception:
-            pass
+        except (OSError, ValueError, TypeError) as exc:
+            logger.warning("Cannot save project state: %s", exc)
 
     def _got_vid_info(self, info):
         self.vid_card.clear()
@@ -2135,6 +2192,8 @@ class MainWindow(QMainWindow):
             self._refresh_map_box()
             self._refresh_preview()
         except Exception as e:
+            if not isinstance(e, (OSError, ValueError)):
+                logger.exception("Unexpected failure loading OSD")
             # Keep the failed selection for export validation, never the previous flight's OSD.
             self._clear_osd()
             self.osd_row.set_path(path)
@@ -2178,6 +2237,7 @@ class MainWindow(QMainWindow):
             self._refresh_map_box()
             self._refresh_preview()
         except Exception as e:
+            logger.exception("Failed to load embedded P1 OSD")
             self._st(f"✗ P1 OSD: {e}")
 
     def _auto_select_font(self, firmware: str, preferred_folder: str):
@@ -2206,6 +2266,7 @@ class MainWindow(QMainWindow):
             self._refresh_map_box()
             self._refresh_preview()
         except Exception as e:
+            logger.exception("Failed to load subtitles")
             self._st(f"✗ SRT: {e}")
 
     # ── Keyboard shortcuts ─────────────────────────────────────────────────
@@ -2278,8 +2339,8 @@ class MainWindow(QMainWindow):
         # Source video area within the (possibly padded) display canvas.
         cw, ch, _sx, _sy = self._current_canvas_dims()
         if cw > 0 and ch > 0 and ctrl.video_w > 0:
-            src_disp_w = int(round(ctrl.video_w * (disp_w / cw)))
-            src_disp_h = int(round(ctrl.video_h * (disp_h / ch)))
+            src_disp_w = round(ctrl.video_w * (disp_w / cw))
+            src_disp_h = round(ctrl.video_h * (disp_h / ch))
         else:
             src_disp_w = disp_w
             src_disp_h = disp_h
@@ -2396,8 +2457,8 @@ class MainWindow(QMainWindow):
             # No aspect-pad info yet — base pixmap IS the source.
             return ox, oy, dw, dh
         # Display-size source dims = source dims × (display / original canvas).
-        src_w_disp = int(round(vw * (dw / cw)))
-        src_h_disp = int(round(vh * (dh / ch)))
+        src_w_disp = round(vw * (dw / cw))
+        src_h_disp = round(vh * (dh / ch))
         sx = ox + (dw - src_w_disp) // 2
         sy = oy + (dh - src_h_disp) // 2
         return sx, sy, src_w_disp, src_h_disp
@@ -2419,15 +2480,17 @@ class MainWindow(QMainWindow):
     def _list_row_to_widget_index(self, row: int) -> int:
         """Map a widget-list row to its index in self._widgets (maps are not
         listed, so the two aren't 1:1)."""
-        if 0 <= row < self.widget_list.count():
-            d = self.widget_list.item(row).data(Qt.ItemDataRole.UserRole)
+        item = self.widget_list.item(row) if 0 <= row < self.widget_list.count() else None
+        if item is not None:
+            d = item.data(Qt.ItemDataRole.UserRole)
             if d is not None:
                 return int(d)
         return -1
 
     def _widget_index_to_list_row(self, idx: int) -> int:
         for r in range(self.widget_list.count()):
-            if self.widget_list.item(r).data(Qt.ItemDataRole.UserRole) == idx:
+            item = self.widget_list.item(r)
+            if item is not None and item.data(Qt.ItemDataRole.UserRole) == idx:
                 return r
         return -1
 
@@ -2476,10 +2539,10 @@ class MainWindow(QMainWindow):
         try:
             # Type
             ti = self.wp_type.findData(w.type)
-            self.wp_type.setCurrentIndex(ti if ti >= 0 else 0)
+            self.wp_type.setCurrentIndex(max(ti, 0))
             # Source
             si = self.wp_source.findData(w.source)
-            self.wp_source.setCurrentIndex(si if si >= 0 else 0)
+            self.wp_source.setCurrentIndex(max(si, 0))
             # Label (digital-readout only)
             self.wp_label.setText(str(w.style.get("label", "")))
             # Color
@@ -2488,9 +2551,9 @@ class MainWindow(QMainWindow):
             self.wp_min.setValue(float(w.style.get("min", 0.0)))
             self.wp_max.setValue(float(w.style.get("max", 100.0)))
             # Size
-            self.wp_w.setValue(max(2, min(60, int(round(w.w * 100)))))
-            self.wp_h.setValue(max(2, min(60, int(round(w.h * 100)))))
-            smooth_pct = max(0, int(round(float(w.style.get("smoothness", 0.0)) * 100)))
+            self.wp_w.setValue(max(2, min(60, round(w.w * 100))))
+            self.wp_h.setValue(max(2, min(60, round(w.h * 100))))
+            smooth_pct = max(0, round(float(w.style.get("smoothness", 0.0)) * 100))
             self.wp_smoothness.setValue(min(300, smooth_pct))
             self.wp_smoothness_spin.setValue(smooth_pct)
         finally:
@@ -2609,9 +2672,10 @@ class MainWindow(QMainWindow):
         src_label = next((name for k, name, *_ in WIDGET_DATA_SOURCES
                           if k == w.source), w.source)
         row = self._widget_index_to_list_row(idx)
-        if row >= 0:
+        item = self.widget_list.item(row) if row >= 0 else None
+        if item is not None:
             self.widget_list.blockSignals(True)
-            self.widget_list.item(row).setText(f"{w.type} · {src_label}")
+            item.setText(f"{w.type} · {src_label}")
             self.widget_list.blockSignals(False)
         if type_changed:
             # Toggle which property controls are relevant for the new type.
@@ -2673,11 +2737,11 @@ class MainWindow(QMainWindow):
         self.map_show_btn.setIcon(_icon("eye.png" if shown else "eye-closed.png", 16))
         if mw is not None:
             ui = self.map_underlay.findData(str(mw.style.get("map_underlay", "none")))
-            self.map_underlay.setCurrentIndex(ui if ui >= 0 else 0)
-            self.map_w.setValue(max(5, min(100, int(round(mw.w * 100)))))
-            self.map_h.setValue(max(5, min(100, int(round(mw.h * 100)))))
+            self.map_underlay.setCurrentIndex(max(ui, 0))
+            self.map_w.setValue(max(5, min(100, round(mw.w * 100))))
+            self.map_h.setValue(max(5, min(100, round(mw.h * 100))))
             mi = self.map_marker.findData(str(mw.style.get("marker_shape", "dot")))
-            self.map_marker.setCurrentIndex(mi if mi >= 0 else 0)
+            self.map_marker.setCurrentIndex(max(mi, 0))
         for ctrl in synced:
             ctrl.blockSignals(False)
         for ctrl in (self.map_underlay, self.map_w, self.map_h, self.map_marker):
@@ -2733,7 +2797,7 @@ class MainWindow(QMainWindow):
 
     def _on_widget_diagnose(self):
         """Run the OSD glyph diagnostic on the current frame, show the report."""
-        from osd_decoder import find_anchor_candidates, debug_anchors
+        from osd_decoder import debug_anchors, find_anchor_candidates
         if not self.osd_data:
             QMessageBox.information(self, "OSD diagnostic",
                 "Load an .osd file first — the diagnostic reads the current "
@@ -2803,7 +2867,11 @@ class MainWindow(QMainWindow):
         btn_row = QHBoxLayout()
         copy_btn = QPushButton("Copy to clipboard")
         copy_btn.setStyleSheet(S.BTN_SEC)
-        copy_btn.clicked.connect(lambda: QApplication.clipboard().setText(report))
+        clipboard = QApplication.clipboard()
+        if clipboard is None:
+            copy_btn.setEnabled(False)
+        else:
+            copy_btn.clicked.connect(lambda: clipboard.setText(report))
         close_btn = QPushButton("Close")
         close_btn.setStyleSheet(S.BTN_PRIMARY)
         close_btn.clicked.connect(dlg.accept)
@@ -2867,7 +2935,8 @@ class MainWindow(QMainWindow):
         self._refresh_preview()
 
     def _on_region_added(self, region: tuple):
-        self._hide_regions.append(tuple(int(v) for v in region))
+        r0, c0, r1, c1 = map(int, region)
+        self._hide_regions.append((r0, c0, r1, c1))
         self._update_hide_count_lbl()
         self._sync_region_overlay()
         self._refresh_preview()
@@ -2883,6 +2952,8 @@ class MainWindow(QMainWindow):
 
     def _composite(self, img, pct):
         """Composite OSD + SRT onto a video frame at given slider position."""
+        if PILImage is None:
+            return img
         ctrl = self._player_panel.controller
         t_ms     = ctrl.pct_to_video_time_ms(pct) + self.osd_offset_sb.value()
         raw_osd_frame = self.osd_data.frame_at_time(t_ms) if self.osd_data else None
@@ -2904,18 +2975,18 @@ class MainWindow(QMainWindow):
         if target and ":" in target:
             try:
                 aw, ah = (int(p) for p in target.split(":", 1))
-            except Exception:
+            except ValueError:
                 aw = ah = 0
             if aw > 0 and ah > 0:
                 target_ratio = aw / ah
                 src_ratio    = src_w / src_h
                 if abs(src_ratio - target_ratio) > 1e-3:
                     if src_ratio < target_ratio:
-                        cw = int(round(src_h * target_ratio))
+                        cw = round(src_h * target_ratio)
                         ch = src_h
                     else:
                         cw = src_w
-                        ch = int(round(src_w / target_ratio))
+                        ch = round(src_w / target_ratio)
                     cw = (cw // 2) * 2
                     ch = (ch // 2) * 2
                     sx = (cw - src_w) // 2
@@ -2938,7 +3009,7 @@ class MainWindow(QMainWindow):
         )
         gc = self.osd_data.grid_cols if self.osd_data else GRID_COLS
         gr = self.osd_data.grid_rows if self.osd_data else GRID_ROWS
-        if self.font_obj and PIL_OK:
+        if self.font_obj:
             return render_osd_frame(img, osd_frame, self.font_obj, cfg, gc, gr,
                                     telemetry=tframe)
         return render_fallback(img, osd_frame, cfg, gc, gr, telemetry=tframe)
@@ -2967,8 +3038,8 @@ class MainWindow(QMainWindow):
         # Source dims at display resolution — let the renderer center on the
         # source area inside the (display-sized) padded canvas.
         if cw > 0 and ch > 0 and ctrl.video_w > 0:
-            display_src_w = int(round(ctrl.video_w * (w / cw)))
-            display_src_h = int(round(ctrl.video_h * (h / ch)))
+            display_src_w = round(ctrl.video_w * (w / cw))
+            display_src_h = round(ctrl.video_h * (h / ch))
         else:
             display_src_w = display_src_h = 0
         cfg = OsdRenderConfig(
@@ -2984,10 +3055,12 @@ class MainWindow(QMainWindow):
             source_h     = display_src_h,
             widgets      = self._widgets,
         )
+        if PILImage is None:
+            return None
         canvas = PILImage.new("RGBA", (w, h), (0, 0, 0, 0))
         gc = self.osd_data.grid_cols if self.osd_data else GRID_COLS
         gr = self.osd_data.grid_rows if self.osd_data else GRID_ROWS
-        if self.font_obj and PIL_OK:
+        if self.font_obj:
             return render_osd_frame(canvas, osd_frame, self.font_obj, cfg, gc, gr,
                                     telemetry=tframe)
         return render_fallback(canvas, osd_frame, cfg, gc, gr, telemetry=tframe)
@@ -3118,6 +3191,7 @@ class MainWindow(QMainWindow):
         cc = self._get_color_config()
         if cc.enabled or (cc.glsl_shader and os.path.isfile(cc.glsl_shader)):
             import tempfile
+
             from video_processor import _build_color_vf
             ffmpeg = find_ffmpeg()
             if ffmpeg:
@@ -3162,16 +3236,25 @@ class MainWindow(QMainWindow):
         for folder in [builtin, user_dir]:
             if not os.path.isdir(folder):
                 continue
-            for f in sorted(os.listdir(folder)):
+            try:
+                files = sorted(os.listdir(folder))
+            except OSError as exc:
+                logger.warning("Cannot list presets: %s", exc)
+                continue
+            for f in files:
                 if not f.endswith(".json"):
                     continue
                 try:
-                    with open(os.path.join(folder, f)) as fh:
+                    with open(os.path.join(folder, f), encoding="utf-8") as fh:
                         data = json.load(fh)
+                    if not isinstance(data, dict):
+                        raise TypeError("expected a JSON object")
                     name = data.get("name", os.path.splitext(f)[0])
+                    if not isinstance(name, str):
+                        raise TypeError("expected a preset name")
                     self._cc_presets[name] = data
-                except Exception:
-                    pass
+                except (OSError, TypeError, ValueError) as exc:
+                    logger.warning("Cannot load preset %s: %s", f, exc)
 
         for name in self._cc_presets:
             self.cc_preset_cb.addItem(name)
@@ -3236,7 +3319,7 @@ class MainWindow(QMainWindow):
                 json.dump(data, f, indent=2)
             self._cc_scan_presets()
             self._st(f"Preset saved: {os.path.basename(name)}")
-        except Exception as e:
+        except (OSError, TypeError, ValueError) as e:
             self._st(f"Failed to save preset: {e}")
 
     def _cc_reset_defaults(self):
@@ -3394,8 +3477,9 @@ class MainWindow(QMainWindow):
             self.ffmpeg_lbl.setText("✓ FFmpeg found")
             self.ffmpeg_lbl.setStyleSheet(f"color:{_T()['green']};font-size:10px;")
             self.ffmpeg_lbl.setToolTip(ffp)
-            if hasattr(self, "ffmpeg_install_btn"):
-                self.ffmpeg_install_btn.setVisible(False)
+            install_btn = getattr(self, "ffmpeg_install_btn", None)
+            if install_btn is not None:
+                install_btn.setVisible(False)
         else:
             self.ffmpeg_lbl.setText("⚠ FFmpeg not found")
             self.ffmpeg_lbl.setStyleSheet(f"color:{_T()['red']};font-size:10px;")
@@ -3419,7 +3503,9 @@ class MainWindow(QMainWindow):
         if reply != QMessageBox.StandardButton.Yes:
             return
         self._st("Installing FFmpeg via winget\u2026")
-        self.ffmpeg_install_btn.setEnabled(False)
+        install_btn = getattr(self, "ffmpeg_install_btn", None)
+        if install_btn is not None:
+            install_btn.setEnabled(False)
         def _do_install():
             try:
                 result = subprocess.run(
@@ -3427,26 +3513,28 @@ class MainWindow(QMainWindow):
                      "--source", "winget",
                      "--accept-package-agreements",
                      "--accept-source-agreements"],
-                    capture_output=True, text=True, timeout=300)
+                    capture_output=True, text=True, timeout=300, check=False)
                 success = result.returncode == 0
                 err_msg = (result.stdout + result.stderr)[-500:]
             except FileNotFoundError:
                 success = False
                 err_msg = "winget not found. Install FFmpeg manually from https://www.gyan.dev/ffmpeg/builds/"
-            except Exception as e:
+            except (OSError, ValueError, subprocess.SubprocessError) as e:
                 success = False
                 err_msg = str(e)
             def _done():
-                self.ffmpeg_install_btn.setEnabled(True)
+                if install_btn is not None:
+                    install_btn.setEnabled(True)
                 if success:
                     try:
                         import winreg
                         with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
                                 r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment") as k:
                             path_val, _ = winreg.QueryValueEx(k, "Path")
-                        os.environ["PATH"] = path_val + ";" + os.environ.get("PATH", "")
-                    except Exception:
-                        pass
+                        if isinstance(path_val, str):
+                            os.environ["PATH"] = path_val + os.pathsep + os.environ.get("PATH", "")
+                    except (ImportError, OSError, ValueError):
+                        logger.debug("Unable to refresh PATH from Windows registry", exc_info=True)
                     self._refresh_ffmpeg_status()
                     if find_ffmpeg():
                         self._st("✓ FFmpeg installed successfully")
@@ -3706,9 +3794,8 @@ class MainWindow(QMainWindow):
 
     def _get_skipped_update_version(self) -> str:
         try:
-            with open(_SETTINGS_FILE) as f:
-                return str(json.load(f).get("updater_skip_version", "") or "")
-        except Exception:
+            return str(_read_settings().get("updater_skip_version", "") or "")
+        except (OSError, TypeError, ValueError):
             return ""
 
     def _show_update_dialog(self, info):
@@ -3814,10 +3901,11 @@ class MainWindow(QMainWindow):
                 return
             # Refresh the font picker so newly installed fonts show up.
             try:
-                if hasattr(self, "_on_fw_changed") and self._current_firmware:
+                if self._current_firmware:
                     self._on_fw_changed(self._current_firmware)
-            except Exception:
-                pass
+            except (OSError, ValueError, RuntimeError) as exc:
+                QMessageBox.warning(self, "Fonts installed", f"Could not refresh font list: {exc}")
+                return
             QMessageBox.information(
                 self, "Fonts installed",
                 f"{n_fonts} fonts are now available in the Style picker.")
@@ -3860,10 +3948,7 @@ class MainWindow(QMainWindow):
                 QMessageBox.critical(self, "Update failed", err)
                 return
             # Persist any pending state before restart.
-            try:
-                _save_settings()
-            except Exception:
-                pass
+            _save_settings()
             box = QMessageBox(self)
             box.setIcon(QMessageBox.Icon.Information)
             box.setWindowTitle("Update installed")

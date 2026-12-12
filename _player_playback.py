@@ -6,15 +6,19 @@ _player_playback.py — Playback pipe, reader thread and display pump.
 Contains: plan_frame (pure pacing decision) and PlaybackEngine.
 """
 
-import time, bisect, threading, subprocess
+import bisect
+import logging
+import subprocess
+import threading
+import time
 
 from PyQt6.QtCore import QTimer
 
-from _player_common import (
-    _SL_MAX, _MAX_PLAYBACK_LAG_S, rawvideo_cmd, rgba_from_rgb24,
-)
+from _player_common import _MAX_PLAYBACK_LAG_S, _SL_MAX, rawvideo_cmd, rgba_from_rgb24
 from subprocess_utils import _hidden_popen
 from video_processor import find_ffmpeg
+
+logger = logging.getLogger(__name__)
 
 
 def plan_frame(now, t0, rel, frame_dur, speed,
@@ -86,7 +90,8 @@ class PlaybackEngine:
         # full_quality_preview overrides this to native dims.
         scale_w, scale_h = c._extraction_dims(720)
 
-        self.stop_ev.clear()
+        # A delayed reader must never resume on the next session's pipe.
+        self.stop_ev = threading.Event()
         self.seek = seek_s
         self.t0 = time.monotonic()
         self.w = scale_w
@@ -100,12 +105,18 @@ class PlaybackEngine:
                            color_vf=c._color_vf, vframes=None, hwaccel=True)
 
         try:
-            self.proc = _hidden_popen(
+            proc = _hidden_popen(
                 cmd, stderr=subprocess.DEVNULL, stdout=subprocess.PIPE,
                 bufsize=scale_w * scale_h * 3 * 4,
             )
-        except Exception:
-            self.playing = False
+            self.proc = proc
+            stdout = proc.stdout
+            if stdout is None:
+                raise subprocess.SubprocessError("FFmpeg did not open the playback pipe")
+        except (OSError, ValueError, subprocess.SubprocessError):
+            logger.debug("Could not start FFmpeg playback", exc_info=True)
+            self.stop_pipe()
+            self.stop_display()
             c.transport.set_playing(False)
             return
 
@@ -113,23 +124,21 @@ class PlaybackEngine:
         snap = self._build_play_snap(seek_s, scale_w, scale_h)
 
         self._display_timer.start()
-        threading.Thread(target=self._reader_thread, args=(snap,),
+        threading.Thread(target=self._reader_thread, args=(snap, stdout, self.stop_ev),
                          daemon=True).start()
 
     def _build_play_snap(self, seek_s, w, h):
         c = self._c
-        return dict(
-            seek_s=seek_s,
-            w=w, h=h,
-            fps=max(1.0, c.video_fps),
-            speed=c._speed,
-        )
+        return {
+            "seek_s": seek_s,
+            "w": w, "h": h,
+            "fps": max(1.0, c.video_fps),
+            "speed": c._speed,
+        }
 
-    def _reader_thread(self, snap):
+    def _reader_thread(self, snap, stdout, stop):
         """Background: read raw frames, composite OSD, deposit in buffer."""
         c = self._c
-        proc = self.proc
-        stop = self.stop_ev
         w, h = snap["w"], snap["h"]
         nbytes = w * h * 3
         seek = snap["seek_s"]
@@ -148,10 +157,12 @@ class PlaybackEngine:
         frame_idx = 0
         while not stop.is_set():
             try:
-                data = proc.stdout.read(nbytes)
-            except Exception:
+                data = stdout.read(nbytes)
+            except (OSError, ValueError):
+                if not stop.is_set():
+                    logger.debug("Playback pipe read failed", exc_info=True)
                 break
-            if not data or len(data) < nbytes:
+            if stop.is_set() or not data or len(data) < nbytes:
                 break
 
             # Video timestamp for this frame and its offset from the seek
@@ -184,7 +195,10 @@ class PlaybackEngine:
             first = t0 is None
             action, t0, deadline = plan_frame(now, t0, rel, frame_dur, speed)
             if first or self.t0 != t0:
-                self.t0 = t0   # keep _display_tick's position clock in step
+                with self._buf_lock:
+                    if stop.is_set():
+                        return
+                    self.t0 = t0   # keep _display_tick's position clock in step
             if action == "drop":
                 continue
 
@@ -202,19 +216,22 @@ class PlaybackEngine:
                 else:
                     composited = img
 
+            except Exception:
+                logger.exception("Could not composite frame at %.3f s", video_time_s)
+            else:
                 with self._buf_lock:
+                    if stop.is_set():
+                        return
                     self._buf_frame = composited
                     self._buf_pct = pct_norm
-            except Exception:
-                pass
 
             # Pace to real-time (adjusted by speed) — only sleep when ahead.
             sleep_s = deadline - time.monotonic()
             if sleep_s > 0.002:
-                time.sleep(sleep_s)
+                stop.wait(sleep_s)
 
         if not stop.is_set():
-            QTimer.singleShot(0, self._on_playback_finished)
+            QTimer.singleShot(0, lambda: self._on_playback_finished(stop))
 
     def _display_tick(self):
         """Main thread: pull latest frame from buffer, display it."""
@@ -242,9 +259,9 @@ class PlaybackEngine:
         if frame is not None:
             c.canvas.set_frame(frame)
 
-    def _on_playback_finished(self):
+    def _on_playback_finished(self, stop):
         c = self._c
-        if self.playing:
+        if self.playing and not stop.is_set():
             c.pause()
             c.timeline.set_position(1.0)
             c.transport.set_time(c.video_dur, c.video_dur)
@@ -255,12 +272,20 @@ class PlaybackEngine:
         self._display_timer.stop()
 
     def stop_pipe(self):
-        self.stop_ev.set()
-        proc = self.proc
-        if proc:
+        with self._buf_lock:
+            self.stop_ev.set()
+            self._buf_frame = None
+        proc, self.proc = self.proc, None
+        if proc is None:
+            return
+        # Unblock a pending read before close() takes the buffered stream lock.
+        try:
+            proc.kill()
+        except OSError:
+            logger.debug("Could not stop playback process", exc_info=True)
+        stdout = proc.stdout
+        if stdout is not None:
             try:
-                proc.stdout.close()
-                proc.kill()
-            except Exception:
-                pass
-            self.proc = None
+                stdout.close()
+            except (OSError, ValueError):
+                logger.debug("Could not close playback pipe", exc_info=True)

@@ -30,8 +30,8 @@ FORMAT NOTES (reverse-engineered from Video122.mp4):
 
 import struct
 from dataclasses import dataclass, field
-from typing import List, Dict, Optional, Tuple
-import os
+
+from osd_parser import GRID_COLS, GRID_ROWS, OsdFile, OsdFrame, _extract_stats
 
 # ── Constants ─────────────────────────────────────────────────────────────────
 
@@ -51,7 +51,7 @@ class P1OsdFrame:
     time_ms: int                           # timestamp in milliseconds
     frame_index: int                       # video frame number (0-based)
     # Full grid snapshot — accumulated across frames (only changed cells update)
-    grid: List[bytearray] = field(default_factory=lambda:
+    grid: list[bytearray] = field(default_factory=lambda:
         [bytearray(P1_GRID_COLS) for _ in range(P1_GRID_ROWS)])
 
     def get_text(self) -> str:
@@ -66,13 +66,13 @@ class P1OsdFrame:
 @dataclass
 class P1OsdData:
     """Complete parsed OSD data extracted from a P1 MP4 file."""
-    frames: List[P1OsdFrame]
+    frames: list[P1OsdFrame]
     grid_cols: int = P1_GRID_COLS
     grid_rows: int = P1_GRID_ROWS
     video_fps: float = 60.0
     duration_ms: int = 0
 
-    def frame_at(self, time_ms: int) -> Optional[P1OsdFrame]:
+    def frame_at(self, time_ms: int) -> P1OsdFrame | None:
         """Return the most recent OSD frame at or before the given time."""
         best = None
         for f in self.frames:
@@ -85,7 +85,7 @@ class P1OsdData:
 
 # ── MP4 / NAL parsing ────────────────────────────────────────────────────────
 
-def _read_mp4_boxes(data: bytes, offset: int = 0, end: int = None) -> List[Tuple]:
+def _read_mp4_boxes(data: bytes, offset: int = 0, end: int | None = None) -> list[tuple[int, int, bytes]]:
     """Yield (offset, size, box_type) for top-level MP4 boxes."""
     if end is None:
         end = len(data)
@@ -108,7 +108,7 @@ def _read_mp4_boxes(data: bytes, offset: int = 0, end: int = None) -> List[Tuple
     return boxes
 
 
-def _collect_sei_payloads(mdat: bytes) -> List[Tuple[int, bytes]]:
+def _collect_sei_payloads(mdat: bytes) -> list[tuple[int, bytes]]:
     """
     Walk AVC length-prefixed NAL units in mdat, collect SEI type-5 payloads
     that carry the P1 OSD UUID.
@@ -149,7 +149,7 @@ def _collect_sei_payloads(mdat: bytes) -> List[Tuple[int, bytes]]:
     return results
 
 
-def _parse_sei_user_data(payload: bytes) -> Optional[bytes]:
+def _parse_sei_user_data(payload: bytes) -> bytes | None:
     """
     Parse an H.264 SEI NAL payload.  Returns user_data bytes if the SEI is
     type 5 (user_data_unregistered) with the P1 UUID, else None.
@@ -191,7 +191,7 @@ def _parse_sei_user_data(payload: bytes) -> Optional[bytes]:
 
 # ── Payload decoder ───────────────────────────────────────────────────────────
 
-def _decode_payload(raw: bytes) -> List[Tuple[int, int, bytes]]:
+def _decode_payload(raw: bytes) -> list[tuple[int, int, bytes]]:
     """
     Decode one P1 SEI user_data payload.
     Returns list of (row, col, char_bytes) segments.
@@ -239,8 +239,8 @@ def _decode_payload(raw: bytes) -> List[Tuple[int, int, bytes]]:
     return segments
 
 
-def _apply_segments(grid: List[bytearray],
-                    segments: List[Tuple[int, int, bytes]]) -> None:
+def _apply_segments(grid: list[bytearray],
+                    segments: list[tuple[int, int, bytes]]) -> None:
     """Write segment character bytes into the persistent OSD grid (in-place)."""
     for row, col, chars in segments:
         for j, ch in enumerate(chars):
@@ -264,7 +264,7 @@ def detect_p1(mp4_path: str) -> bool:
         return False
 
 
-def parse_p1_osd(mp4_path: str) -> Optional[P1OsdData]:
+def parse_p1_osd(mp4_path: str) -> P1OsdData | None:
     """
     Extract OSD data from a BetaFPV P1 MP4 file.
 
@@ -301,17 +301,18 @@ def parse_p1_osd(mp4_path: str) -> Optional[P1OsdData]:
                         for to, ts2, tt in trak_children:
                             if tt == 'mdia':
                                 mdia_ch = _read_mp4_boxes(data, to + 8, to + ts2)
-                                for mo, ms, mt in mdia_ch:
+                                for mo, _ms, mt in mdia_ch:
                                     if mt == 'mdhd':
                                         th = data[mo+8]  # version byte
                                         if th == 0:
                                             mts = struct.unpack_from('>I', data, mo+8+8)[0]
                                             if mts:
                                                 fps = float(mts)  # rough — proper fps needs stts
-            except Exception:
-                pass
+            except (IndexError, struct.error):
+                # Keep the default timing for incomplete optional movie metadata.
+                continue
 
-    if mdat_offset is None:
+    if mdat_offset is None or mdat_size is None:
         return None
 
     mdat = data[mdat_offset : mdat_offset + mdat_size]
@@ -323,7 +324,7 @@ def parse_p1_osd(mp4_path: str) -> Optional[P1OsdData]:
     # Build OSD frames — P1 sends a FULL SNAPSHOT each SEI update (not deltas).
     # Cells absent from an SEI are genuinely empty (transparent) for that frame.
     # We reset to a blank grid for each SEI so old cells don't ghost.
-    osd_frames: List[P1OsdFrame] = []
+    osd_frames: list[P1OsdFrame] = []
 
     for frame_num, raw_payload in raw_seis:
         segments = _decode_payload(raw_payload)
@@ -353,7 +354,7 @@ def parse_p1_osd(mp4_path: str) -> Optional[P1OsdData]:
     )
 
 
-def p1_to_osd_file(p1: "P1OsdData") -> "OsdFile":
+def p1_to_osd_file(p1: P1OsdData) -> OsdFile:
     """
     Convert a P1OsdData into a standard OsdFile so it drops straight into the
     existing rendering pipeline without any other changes.
@@ -361,8 +362,6 @@ def p1_to_osd_file(p1: "P1OsdData") -> "OsdFile":
     P1 grid  (50 cols × 18 rows) is written into the standard 53×20 flat grid.
     Cells outside the P1 area stay 0 (transparent).
     """
-    from osd_parser import OsdFile, OsdFrame, FlightStats, GRID_COLS, GRID_ROWS
-
     osd = OsdFile()
 
     for i, p1f in enumerate(p1.frames):
@@ -379,14 +378,13 @@ def p1_to_osd_file(p1: "P1OsdData") -> "OsdFile":
 
     # Extract flight stats from the last frame (P1 shows stats at end of flight)
     if osd.frames:
-        from osd_parser import _extract_stats
         osd.stats = _extract_stats(osd.frames[-1])
         osd.stats.fc_type = "BetaFPV P1"
 
     return osd
 
 
-def render_p1_frame_to_osd_chars(p1_frame: "P1OsdFrame") -> List[List[int]]:
+def render_p1_frame_to_osd_chars(p1_frame: "P1OsdFrame") -> list[list[int]]:
     """
     Convert a P1OsdFrame grid into a 2D list of integer character codes
     compatible with the existing OSD rendering pipeline.

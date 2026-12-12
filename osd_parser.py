@@ -42,13 +42,21 @@ Supports two formats:
 """
 
 from __future__ import annotations
-import struct, re, bisect
+
+import bisect
 import logging
 import os
+import re
+import struct
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Callable, Optional, List
 
-from _wtfos_header import MSPOSD_MAGIC, MSPOSD_CELLS, WtfosValidation, validate_wtfos_osd
+from _wtfos_header import (
+    MSPOSD_CELLS,
+    MSPOSD_MAGIC,
+    WtfosValidation,
+    validate_wtfos_osd,
+)
 
 _log = logging.getLogger(__name__)
 
@@ -82,14 +90,14 @@ FC_TYPES: dict[bytes, str] = {
 
 @dataclass
 class FlightStats:
-    fc_type:        Optional[str]   = None
-    total_arm_time: Optional[str]   = None
-    min_battery_v:  Optional[float] = None
-    min_rssi_pct:   Optional[int]   = None
-    max_current_a:  Optional[float] = None
-    used_mah:       Optional[int]   = None
-    efficiency:     Optional[str]   = None   # e.g. "45 mAh/km"
-    blackbox_pct:   Optional[str]   = None
+    fc_type:        str | None   = None
+    total_arm_time: str | None   = None
+    min_battery_v:  float | None = None
+    min_rssi_pct:   int | None   = None
+    max_current_a:  float | None = None
+    used_mah:       int | None   = None
+    efficiency:     str | None   = None   # e.g. "45 mAh/km"
+    blackbox_pct:   str | None   = None
 
 
 @dataclass
@@ -97,7 +105,7 @@ class OsdFrame:
     """Complete snapshot of the MSP OSD screen at this timestamp."""
     index:     int
     time_ms:   int
-    grid:      List[int]   # flat row-major; 0 = transparent
+    grid:      list[int]   # flat row-major; 0 = transparent
     grid_cols: int = GRID_COLS
     grid_rows: int = GRID_ROWS
 
@@ -114,11 +122,11 @@ class OsdFrame:
 @dataclass
 class OsdFile:
     stats:      FlightStats       = field(default_factory=FlightStats)
-    frames:     List[OsdFrame]    = field(default_factory=list)
-    timestamps: List[int]         = field(default_factory=list)  # ms, ascending
+    frames:     list[OsdFrame]    = field(default_factory=list)
+    timestamps: list[int]         = field(default_factory=list)  # ms, ascending
     grid_cols:  int               = GRID_COLS
     grid_rows:  int               = GRID_ROWS
-    header_validation: Optional[WtfosValidation] = None  # WTFOS v1 only
+    header_validation: WtfosValidation | None = None  # WTFOS v1 only
 
     @property
     def frame_count(self) -> int:
@@ -128,12 +136,12 @@ class OsdFile:
     def duration_ms(self) -> int:
         return self.timestamps[-1] if self.timestamps else 0
 
-    def frame_at_index(self, index: int) -> Optional[OsdFrame]:
+    def frame_at_index(self, index: int) -> OsdFrame | None:
         if 0 <= index < len(self.frames):
             return self.frames[index]
         return None
 
-    def frame_at_time(self, time_ms: int) -> Optional[OsdFrame]:
+    def frame_at_time(self, time_ms: int) -> OsdFrame | None:
         """Return the most recent OSD frame at or before time_ms."""
         if not self.timestamps:
             return None
@@ -170,26 +178,26 @@ def _extract_stats(frame: OsdFrame) -> FlightStats:
         elif 'MIN' in line and 'BATTERY' in line:
             try:
                 s.min_battery_v = float(_clean(after_colon(line)).split()[0])
-            except Exception:
-                pass
+            except (ValueError, IndexError):
+                continue
         elif 'MIN' in line and 'RSSI' in line:
             try:
                 s.min_rssi_pct = int(
                     float(_clean(after_colon(line)).replace('%', '').split()[0]))
-            except Exception:
-                pass
+            except (ValueError, IndexError, OverflowError):
+                continue
         elif 'CURRENT' in line and 'MIN' not in line:
             try:
                 raw = _clean(after_colon(line)).split()[0].rstrip('aA')
                 s.max_current_a = round(float(raw), 2)
-            except Exception:
-                pass
+            except (ValueError, IndexError):
+                continue
         elif ('USED' in line and 'MAH' in line) or \
              ('USED' in line and 'CAPACITY' in line):
             try:
                 s.used_mah = int(float(_clean(after_colon(line)).split()[0]))
-            except Exception:
-                pass
+            except (ValueError, IndexError, OverflowError):
+                continue
         elif 'EFF' in line:
             s.efficiency = _clean(after_colon(line)) or None
         elif 'BLACKBOX' in line:
@@ -206,26 +214,15 @@ def _parse_msposd(raw: bytes, video_fps: float = 60.0) -> OsdFile:
 
     version = struct.unpack_from('<H', raw, 7)[0]
 
+    char_w, char_h = raw[9:11]
     if version == 1:
         hdr_size = 18
-        char_w   = raw[9]
-        char_h   = raw[10]
-        font_w   = raw[11]
-        font_h   = raw[12]
-        x_off    = struct.unpack_from('<H', raw, 13)[0]
-        y_off    = struct.unpack_from('<H', raw, 15)[0]
         variant_enum = raw[17]
         fc_type = MSPOSD_V1_VARIANTS.get(variant_enum, 'Unknown')
     elif version >= 2:
         hdr_size = 22
         if len(raw) < hdr_size:
             raise ValueError("File too small for MSPOSD v2 header")
-        char_w   = raw[9]
-        char_h   = raw[10]
-        font_w   = raw[11]
-        font_h   = raw[12]
-        x_off    = struct.unpack_from('<H', raw, 13)[0]
-        y_off    = struct.unpack_from('<H', raw, 15)[0]
         fc_tag   = raw[17:22].rstrip(b'\x00')
         fc_type  = FC_TYPES.get(fc_tag, fc_tag.decode('ascii', errors='replace'))
     else:

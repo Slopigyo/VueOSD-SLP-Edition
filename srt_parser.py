@@ -22,7 +22,6 @@ status bar.
 
 import re
 from dataclasses import dataclass, field
-from typing import Optional
 
 # ── Selectable SRT field registry ─────────────────────────────────────────────
 SRT_FIELDS: list[tuple[str, str]] = [
@@ -55,32 +54,32 @@ ALL_SRT_FIELD_KEYS: set[str] = {k for k, _ in SRT_FIELDS}
 class TelemetryData:
     raw_lines:     list[str]       = field(default_factory=list)
     flight_time:   str             = ""
-    radio1_dbm:    Optional[int]   = None
-    radio1_snr:    Optional[int]   = None
-    radio2_dbm:    Optional[int]   = None
-    radio2_snr:    Optional[int]   = None
-    link_mbps:     Optional[float] = None
-    distance_m:    Optional[float] = None
-    altitude_m:    Optional[float] = None
-    voltage_v:     Optional[float] = None
-    gps_lat:       Optional[float] = None
-    gps_lon:       Optional[float] = None
+    radio1_dbm:    int | None   = None
+    radio1_snr:    int | None   = None
+    radio2_dbm:    int | None   = None
+    radio2_snr:    int | None   = None
+    link_mbps:     float | None = None
+    distance_m:    float | None = None
+    altitude_m:    float | None = None
+    voltage_v:     float | None = None
+    gps_lat:       float | None = None
+    gps_lon:       float | None = None
     # Walksnail/Avatar-style fields
-    signal:        Optional[int]   = None
-    channel:       Optional[int]   = None
-    freq_mhz:      Optional[float] = None
-    sbat_v:        Optional[float] = None
-    gbat_v:        Optional[float] = None
-    delay_ms:      Optional[int]   = None
-    sty_mode:      Optional[int]   = None
+    signal:        int | None   = None
+    channel:       int | None   = None
+    freq_mhz:      float | None = None
+    sbat_v:        float | None = None
+    gbat_v:        float | None = None
+    delay_ms:      int | None   = None
+    sty_mode:      int | None   = None
     # CaddxFPV/Walksnail fw 39.44.15+ fields
-    gsnr:          Optional[float] = None
-    ssnr:          Optional[float] = None
-    gtemp_c:       Optional[int]   = None
-    stemp_c:       Optional[int]   = None
-    frame_fps:     Optional[int]   = None
-    gerr:          Optional[int]   = None
-    serr:          Optional[int]   = None
+    gsnr:          float | None = None
+    ssnr:          float | None = None
+    gtemp_c:       int | None   = None
+    stemp_c:       int | None   = None
+    frame_fps:     int | None   = None
+    gerr:          int | None   = None
+    serr:          int | None   = None
 
     def status_line(self, enabled: "set[str] | None" = None) -> str:
         """Build a compact one-line status string for the bottom overlay bar.
@@ -156,7 +155,7 @@ class SrtFile:
     entries:     list[SrtEntry] = field(default_factory=list)
     duration_ms: int = 0
 
-    def get_data_at_time(self, timestamp_ms: int) -> Optional[TelemetryData]:
+    def get_data_at_time(self, timestamp_ms: int) -> TelemetryData | None:
         """Return telemetry for the SRT entry active at timestamp_ms."""
         # Binary-search-friendly: entries are in order
         for e in self.entries:
@@ -332,7 +331,7 @@ def _to_ms(h: str, m: str, s: str, ms: str) -> int:
 
 def parse_srt(path: str) -> SrtFile:
     srt = SrtFile()
-    idx: Optional[int] = None
+    idx: int | None = None
     start_ms = end_ms = 0
     data_lines: list[str] = []
 
@@ -343,7 +342,7 @@ def parse_srt(path: str) -> SrtFile:
                 telemetry=_parse_lines(data_lines),
             ))
 
-    with open(path, 'r', encoding='utf-8', errors='replace') as f:
+    with open(path, encoding='utf-8', errors='replace') as f:
         for raw_line in f:
             line = raw_line.rstrip('\n').strip()
 

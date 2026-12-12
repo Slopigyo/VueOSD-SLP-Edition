@@ -16,27 +16,30 @@ from __future__ import annotations
 import math
 import os
 import time
-from typing import Any, Optional
+from collections.abc import Callable
+from typing import Any
 
 import numpy as np
 
 try:
-    from PIL import Image, ImageDraw, ImageChops
-    PIL_OK = True
+    from PIL import Image, ImageDraw
 except ImportError:
-    PIL_OK = False
+    Image = ImageDraw = None
 
-from osd_decoder import (
-    decode_plus_code as _decode_plus_code,
-    extract_plus_code as _extract_plus_code,
-    extract_gps_coords as _extract_gps_coords,
-)
-from _widget_primitives import _parse_color, _font, _polar
-from _widget_map_tiles import (
-    build_basemap as _build_basemap,
-    is_underlay as _is_underlay,
-    attribution as _tile_attribution,
-)
+try:
+    from PIL import ImageChops
+except ImportError:
+    ImageChops = None
+
+from _widget_map_tiles import attribution as _tile_attribution
+from _widget_map_tiles import build_basemap as _build_basemap
+from _widget_map_tiles import is_underlay as _is_underlay
+from _widget_primitives import _font, _parse_color, _polar
+from osd_decoder import decode_plus_code as _decode_plus_code
+from osd_decoder import extract_gps_coords as _extract_gps_coords
+from osd_decoder import extract_plus_code as _extract_plus_code
+
+PIL_OK = Image is not None and ImageDraw is not None
 
 
 # ----- Projection cache ------------------------------------------------------
@@ -52,7 +55,8 @@ _SMOOTH_TRACE_CACHE:   dict[tuple, list] = {}
 # Assembled tile basemap + its lat/lon→pixel projector, keyed by
 # (provider, pw, ph, rounded-bbox). The basemap is static per flight, so this
 # keeps the (network + stitch) work off the per-frame path and the export loop.
-_BASEMAP_CACHE:        dict[tuple, Any] = {}
+_Projector = Callable[[float, float], tuple[float, float]]
+_BASEMAP_CACHE: dict[tuple, tuple[Any, _Projector]] = {}
 # Monotonic timestamp of the last failed basemap build per key, so an offline
 # session doesn't re-spin the tile fetch every frame.
 _BASEMAP_FAIL:         dict[tuple, float] = {}
@@ -93,7 +97,7 @@ def _project_latlon(lats: list[float], lons: list[float]):
         cos_lat = 1.0
     xs = [lon * cos_lat for lon in lons]
     ys = [-lat for lat in lats]
-    points = list(zip(xs, ys))
+    points = list(zip(xs, ys, strict=False))
     bbox = (min(xs), max(xs), min(ys), max(ys))
     return points, bbox, cos_lat
 
@@ -140,7 +144,7 @@ def _project_osd_latlon_track(osd_file: Any):
 
     lats: list[float] = []
     lons: list[float] = []
-    last: Optional[tuple[float, float]] = None
+    last: tuple[float, float] | None = None
     for frame in osd_file.frames:
         pt = _extract_gps_coords(frame)
         if pt is None or pt == last:
@@ -168,7 +172,7 @@ def _project_plus_code_track(osd_file: Any):
 
     lats: list[float] = []
     lons: list[float] = []
-    last_code: Optional[str] = None
+    last_code: str | None = None
     for frame in osd_file.frames:
         code = _extract_plus_code(frame)
         if not code or code == last_code:
@@ -186,7 +190,7 @@ def _project_plus_code_track(osd_file: Any):
     return result
 
 
-def _current_position(telemetry: Any) -> Optional[tuple[float, float]]:
+def _current_position(telemetry: Any) -> tuple[float, float] | None:
     """Resolve the drone's current (lat, lon) from whichever source has it.
 
     SRT GPS wins (1 Hz, high precision); falls back to the Plus Code in the
@@ -213,7 +217,7 @@ def _current_position(telemetry: Any) -> Optional[tuple[float, float]]:
 # ----- Heading ----------------------------------------------------------------
 
 def _compute_heading(cur: tuple[float, float],
-                     track_ll: list[tuple[float, float]]) -> Optional[float]:
+                     track_ll: list[tuple[float, float]]) -> float | None:
     """Return the bearing (degrees from north, clockwise) of travel at ``cur``.
 
     Finds the two nearest track points bracketing the current position and
@@ -323,7 +327,7 @@ def _catmull_rom_chain(pts: list[tuple[float, float]],
 # ----- Tile basemap (cached) -------------------------------------------------
 
 def _get_basemap(lats: list[float], lons: list[float], bbox: tuple,
-                 provider: str, pw: int, ph: int):
+                 provider: str, pw: int, ph: int) -> tuple[Any, _Projector] | None:
     """Return ``(basemap_img, to_px)`` for the track, or None.
 
     Caches the assembled basemap per (provider, patch size, rounded bbox) so
@@ -351,14 +355,15 @@ def _get_basemap(lats: list[float], lons: list[float], bbox: tuple,
     return result
 
 
-def _draw_attribution(patch: Any, text: str, pw: int, ph: int, SS: int) -> None:
+def _draw_attribution(patch: Any, text: str, font: Any, ph: int, SS: int) -> None:
     """Draw the tile provider's required attribution in the bottom-left."""
+    if ImageDraw is None or font is None:
+        return
     d = ImageDraw.Draw(patch)
-    font = _font(max(7, int(ph * 0.045)))
     try:
         tb = d.textbbox((0, 0), text, font=font)
         tw, th = tb[2] - tb[0], tb[3] - tb[1]
-    except Exception:
+    except (AttributeError, OSError, TypeError, ValueError):
         tw, th = len(text) * 6, 11
     pad = max(2, SS)
     x = pad + pad
@@ -410,12 +415,15 @@ _PLANE_ICON: Any = None
 
 def _plane_icon():
     global _PLANE_ICON
+    if Image is None:
+        return None
     if _PLANE_ICON is None:
         path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                            "assets", "plane_marker.png")
         try:
-            _PLANE_ICON = Image.open(path).convert("RGB")
-        except Exception:
+            with Image.open(path) as icon:
+                _PLANE_ICON = icon.convert("RGB")
+        except (OSError, SyntaxError, ValueError, Image.DecompressionBombError):
             _PLANE_ICON = False
     return _PLANE_ICON if _PLANE_ICON else None
 
@@ -428,7 +436,7 @@ def _draw_marker_plane(pdraw: Any, cx: float, cy: float, r: int,
     and the plane is tinted red.
     """
     icon = _plane_icon()
-    if icon is None:
+    if Image is None or icon is None:
         _draw_marker_dot(pdraw, cx, cy, r, color, SS)
         return
 
@@ -437,7 +445,7 @@ def _draw_marker_plane(pdraw: Any, cx: float, cy: float, r: int,
     scale = icon_size / max(iw, ih)
     new_w = max(1, int(iw * scale))
     new_h = max(1, int(ih * scale))
-    scaled = icon.resize((new_w, new_h), Image.LANCZOS)
+    scaled = icon.resize((new_w, new_h), Image.Resampling.LANCZOS)
 
     # Make white background transparent, tint the plane red.
     arr = np.array(scaled).astype(np.float32)
@@ -452,7 +460,7 @@ def _draw_marker_plane(pdraw: Any, cx: float, cy: float, r: int,
     tinted = Image.fromarray(out.clip(0, 255).astype(np.uint8), "RGBA")
 
     angle = -heading
-    rotated = tinted.rotate(angle, Image.BICUBIC, expand=True,
+    rotated = tinted.rotate(angle, Image.Resampling.BICUBIC, expand=True,
                             fillcolor=(0, 0, 0, 0))
     rw, rh = rotated.size
     pdraw._image.paste(rotated, (int(cx - rw / 2.0), int(cy - rh / 2.0)), rotated)
@@ -471,7 +479,7 @@ def _draw_map(img: Any, w: Any, telemetry: Any,
     when tiles are unavailable it transparently falls back to the plain
     equirectangular fit-to-bbox layout.
     """
-    if ww < 8 or wh < 8:
+    if Image is None or ImageDraw is None or ww < 8 or wh < 8:
         return
     srt_file = getattr(telemetry, "srt_file", None)
     points, bbox, cos_lat = _project_gps_track(srt_file)
@@ -514,14 +522,16 @@ def _draw_map(img: Any, w: Any, telemetry: Any,
     track_ll = [(-y, (x / cos_lat) if cos_lat else x) for x, y in points]
 
     # ── Resolve a lat/lon → patch-pixel projector ─────────────────────────
-    project = None
+    project: _Projector | None = None
     attribution = ""
-    if _is_underlay(underlay):
+    # Only use tiles when we can clip them and draw the required credit.
+    credit_font = _font(max(7, int(ph * 0.045))) if _is_underlay(underlay) else None
+    if ImageChops is not None and credit_font is not None:
         base = _get_basemap([ll[0] for ll in track_ll],
                             [ll[1] for ll in track_ll],
                             bbox, underlay, pw, ph)
         if base is not None:
-            basemap, to_px = base
+            basemap, project = base
             # Clip the basemap to the widget's rounded rectangle. Combine the
             # basemap's own alpha with the rounded mask and paste through it,
             # WITHOUT mutating the cached basemap (putalpha would re-erode the
@@ -531,7 +541,6 @@ def _draw_map(img: Any, w: Any, telemetry: Any,
                 [0, 0, pw - 1, ph - 1], radius=corner_r, fill=255)
             clip = ImageChops.multiply(basemap.split()[3], mask)
             patch.paste(basemap, (0, 0), clip)
-            project = to_px
             attribution = _tile_attribution(underlay)
 
     if project is None:
@@ -549,11 +558,13 @@ def _draw_map(img: Any, w: Any, telemetry: Any,
         cx_data = (min_x + max_x) / 2.0
         cy_data = (min_y + max_y) / 2.0
 
-        def project(lat: float, lon: float) -> tuple[float, float]:
+        def project_equirectangular(lat: float, lon: float) -> tuple[float, float]:
             x = lon * cos_lat
             y = -lat
             return (pw / 2.0 + (x - cx_data) * e_scale,
                     ph / 2.0 + (y - cy_data) * e_scale)
+
+        project = project_equirectangular
 
     # Project → denoise (moving avg) → Catmull-Rom → draw. Cached per
     # (track, patch size, projector mode): independent of the playhead, so
@@ -589,8 +600,8 @@ def _draw_map(img: Any, w: Any, telemetry: Any,
                                 outline=border_color, width=max(1, SS))
 
     if attribution:
-        _draw_attribution(patch, attribution, pw, ph, SS)
+        _draw_attribution(patch, attribution, credit_font, ph, SS)
 
     if SS > 1:
-        patch = patch.resize((ww, wh), Image.LANCZOS)
+        patch = patch.resize((ww, wh), Image.Resampling.LANCZOS)
     img.paste(patch, (rx, ry), patch)

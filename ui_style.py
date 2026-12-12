@@ -15,7 +15,7 @@ import os
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QColor, QIcon, QImage, QPixmap
 
-import theme as _theme_mod   # single source of truth for all colours
+import theme as _theme_mod  # single source of truth for all colours
 
 _DARK_THEME = True   # module-level flag; toggled by the theme button
 _UI_SCALE = 1.0
@@ -148,7 +148,7 @@ _build_styles()
 def _icons_dir():
     return os.path.join(os.path.dirname(os.path.abspath(__file__)), "icons")
 
-def _icon(name: str, size: int = 22, color: str = None) -> QIcon:
+def _icon(name: str, size: int = 22, color: str | None = None) -> QIcon:
     """Load an icon tinted to the active theme's icon colour (or an explicit hex colour)."""
     import numpy as np
     path = os.path.join(_icons_dir(), name)
@@ -168,7 +168,7 @@ def _icon(name: str, size: int = 22, color: str = None) -> QIcon:
         h, w = arr.shape[:2]
         qimg = QImage(arr.tobytes(), w, h, w * 4, QImage.Format.Format_RGBA8888)
         pix = QPixmap.fromImage(qimg)
-    except Exception:
+    except (ImportError, OSError, ValueError):
         # Fallback: plain load without tinting
         pix = QPixmap(path)
     pix = pix.scaled(size, size,

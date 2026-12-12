@@ -8,16 +8,27 @@ Contains: VideoCanvas, Timeline, TransportBar.
 
 import random
 
-from PyQt6.QtWidgets import (
-    QWidget, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QComboBox,
-)
-from PyQt6.QtCore import Qt, QRect, QUrl, pyqtSignal
+from PyQt6.QtCore import QRect, Qt, QUrl
 from PyQt6.QtGui import (
-    QFont, QPixmap, QImage, QPainter, QColor, QPen, QDesktopServices,
+    QColor,
+    QDesktopServices,
+    QFont,
+    QImage,
+    QPainter,
+    QPen,
+    QPixmap,
+)
+from PyQt6.QtWidgets import (
+    QComboBox,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QSizePolicy,
 )
 
-from _player_common import PIL_OK, PILImage
 from _player_canvas_edit import RegionEditor, WidgetEditor
+from _player_common import PIL_OK, PILImage
+from _qt_compat import WidgetBase, pyqtSignal
 
 # ── Donate ────────────────────────────────────────────────────────────────────
 
@@ -54,7 +65,7 @@ _DONATE_NOTE = random.choice(_DONATE_NOTES)
 
 # ─── VideoCanvas ──────────────────────────────────────────────────────────────
 
-class VideoCanvas(QWidget):
+class VideoCanvas(WidgetBase):
     """Two-layer video frame display: base video + OSD overlay.
 
     The base pixmap (video frame) is resized once on seek/resize and cached.
@@ -168,7 +179,7 @@ class VideoCanvas(QWidget):
         """Return src_pil wrapped inside a black canvas matching the current
         target aspect ratio, or src_pil unchanged when no padding is set or
         the source already matches the target."""
-        if not PIL_OK or src_pil is None:
+        if PILImage is None or src_pil is None:
             return src_pil
         aw, ah = self._pad_aspect
         if aw <= 0 or ah <= 0:
@@ -179,11 +190,11 @@ class VideoCanvas(QWidget):
         if abs(src_ratio - target_ratio) < 1e-3:
             return src_pil
         if src_ratio < target_ratio:
-            cw = int(round(sh * target_ratio))
+            cw = round(sh * target_ratio)
             ch = sh
         else:
             cw = sw
-            ch = int(round(sw / target_ratio))
+            ch = round(sw / target_ratio)
         cw = (cw // 2) * 2
         ch = (ch // 2) * 2
         sx = (cw - sw) // 2
@@ -266,7 +277,7 @@ class VideoCanvas(QWidget):
 
     def _rebuild_base(self):
         """Resize base PIL image to canvas size, cache as QPixmap."""
-        if self._base_pil is None:
+        if PILImage is None or self._base_pil is None:
             self._base_pixmap = None
             return
         cw = max(self.width(), 320)
@@ -275,7 +286,7 @@ class VideoCanvas(QWidget):
         scale = min(cw / iw, ch / ih)
         tw = max(1, int(iw * scale))
         th = max(1, int(ih * scale))
-        tmp = self._base_pil.resize((tw, th), PILImage.BILINEAR)
+        tmp = self._base_pil.resize((tw, th), PILImage.Resampling.BILINEAR)
         data = tmp.tobytes("raw", "RGBA")
         qi = QImage(data, tw, th, tw * 4, QImage.Format.Format_RGBA8888)
         self._base_pixmap = QPixmap.fromImage(qi)
@@ -460,9 +471,8 @@ class VideoCanvas(QWidget):
             return
         if self.region_editor.mouse_press(event, pos):
             return
-        if self._show_placeholder and self._donate_rects:
-            if any(r.contains(pos) for r in self._donate_rects):
-                QDesktopServices.openUrl(QUrl(_DONATE_URL))
+        if self._show_placeholder and any(r.contains(pos) for r in self._donate_rects):
+            QDesktopServices.openUrl(QUrl(_DONATE_URL))
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event):
@@ -488,7 +498,7 @@ class VideoCanvas(QWidget):
 
 # ─── Timeline ─────────────────────────────────────────────────────────────────
 
-class Timeline(QWidget):
+class Timeline(WidgetBase):
     """Combined scrub bar + trim handles + cache indicators."""
 
     seekRequested = pyqtSignal(float)         # position 0.0-1.0
@@ -625,8 +635,8 @@ class Timeline(QWidget):
         # Triangle at top (large, easy to grab)
         tri_h = 7
         tri_w = 7
-        from PyQt6.QtGui import QPolygonF
         from PyQt6.QtCore import QPointF
+        from PyQt6.QtGui import QPolygonF
         tri = QPolygonF([
             QPointF(ph_x, tri_h),
             QPointF(ph_x - tri_w, 0),
@@ -695,7 +705,7 @@ class Timeline(QWidget):
 
 # ─── TransportBar ─────────────────────────────────────────────────────────────
 
-class TransportBar(QWidget):
+class TransportBar(WidgetBase):
     """Playback control buttons + time display."""
 
     playClicked = pyqtSignal()

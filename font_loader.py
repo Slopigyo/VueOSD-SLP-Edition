@@ -29,20 +29,23 @@ Multi-column sheets: each sheet row contains N_COLS glyphs of base_tile_w × til
 """
 
 from __future__ import annotations
+
 import os
 from pathlib import Path
-from typing import Optional, Dict, List, Tuple
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from PIL.Image import Image as PILImage
 
 try:
     from PIL import Image
-    PIL_OK = True
 except ImportError:
-    PIL_OK = False
+    Image = None
 
 NUM_CHARS = 256   # rows in every font sheet
 
 # Firmware prefixes used in folder names
-FIRMWARE_PREFIXES: Dict[str, List[str]] = {
+FIRMWARE_PREFIXES: dict[str, list[str]] = {
     "Betaflight": ["BTFL_", "BFx4_"],
     "INAV":       ["INAV"],
     "ArduPilot":  ["ARDU_"],
@@ -67,7 +70,7 @@ class OsdFont:
     n_cols: how many glyph columns the sheet has (1 or 4).
     """
 
-    def __init__(self, image: "Image.Image",
+    def __init__(self, image: PILImage,
                  tile_w: int, tile_h: int,
                  n_cols: int = 1,
                  name: str = ""):
@@ -77,9 +80,9 @@ class OsdFont:
         self.n_cols = n_cols
         self.name   = name
 
-    def get_char(self, code: int) -> Optional["Image.Image"]:
+    def get_char(self, code: int) -> PILImage | None:
         """Return the RGBA glyph image for char code (may be > 255)."""
-        if not PIL_OK:
+        if Image is None:
             return None
         col = code // NUM_CHARS   # which column group (0 = chars 0-255)
         row = code % NUM_CHARS    # which row
@@ -98,7 +101,7 @@ class OsdFont:
                 f"n_cols={self.n_cols})")
 
 
-def _detect_layout(img: "Image.Image") -> Tuple[int, int, int]:
+def _detect_layout(img: PILImage) -> tuple[int, int, int]:
     """
     Return (tile_w, tile_h, n_cols) from image dimensions.
 
@@ -133,15 +136,15 @@ def _detect_layout(img: "Image.Image") -> Tuple[int, int, int]:
     return img.width, tile_h, 1
 
 
-def load_font_from_file(path: str) -> Optional[OsdFont]:
-    if not PIL_OK:
+def load_font_from_file(path: str) -> OsdFont | None:
+    if Image is None:
         return None
     try:
-        img = Image.open(path)
-        tw, th, nc = _detect_layout(img)
-        name = os.path.basename(os.path.dirname(path))
-        return OsdFont(img, tw, th, n_cols=nc, name=name)
-    except Exception as e:
+        with Image.open(path) as img:
+            tw, th, nc = _detect_layout(img)
+            name = os.path.basename(os.path.dirname(path))
+            return OsdFont(img, tw, th, n_cols=nc, name=name)
+    except (OSError, ValueError, Image.DecompressionBombError) as e:
         print(f"[font_loader] {path}: {e}")
         return None
 
@@ -156,9 +159,9 @@ def _firmware_of(folder_name: str) -> str:
     return "Other"
 
 
-def scan_fonts() -> Dict[str, Path]:
+def scan_fonts() -> dict[str, Path]:
     """Return {folder_name: folder_path} for all font dirs that contain a PNG."""
-    result: Dict[str, Path] = {}
+    result: dict[str, Path] = {}
     if not _FONTS_DIR.is_dir():
         return result
     for d in sorted(_FONTS_DIR.iterdir()):
@@ -167,7 +170,7 @@ def scan_fonts() -> Dict[str, Path]:
     return result
 
 
-def fonts_by_firmware(firmware: str) -> Dict[str, Path]:
+def fonts_by_firmware(firmware: str) -> dict[str, Path]:
     """Return font dirs whose name starts with the given firmware's prefix(es)."""
     all_fonts = scan_fonts()
     prefixes  = [p.upper() for p in FIRMWARE_PREFIXES.get(firmware, [])]
@@ -180,7 +183,7 @@ def fonts_by_firmware(firmware: str) -> Dict[str, Path]:
     }
 
 
-def import_font(src_path: str, firmware: str, name: str) -> Optional[Path]:
+def import_font(src_path: str, firmware: str, name: str) -> Path | None:
     """Copy a font PNG into fonts/<prefix><name>/ with proper naming.
 
     Returns the created folder Path on success, None on failure.
@@ -202,7 +205,7 @@ def import_font(src_path: str, firmware: str, name: str) -> Optional[Path]:
     return dest_dir
 
 
-def load_font(folder: Path, prefer_hd: bool = True) -> Optional[OsdFont]:
+def load_font(folder: Path, prefer_hd: bool = True) -> OsdFont | None:
     """Load HD or SD PNG from a font folder."""
     if not folder.is_dir():
         return None
@@ -216,5 +219,5 @@ def load_font(folder: Path, prefer_hd: bool = True) -> Optional[OsdFont]:
     return load_font_from_file(str(pngs[0])) if pngs else None
 
 
-def list_firmware_names() -> List[str]:
+def list_firmware_names() -> list[str]:
     return list(FIRMWARE_PREFIXES.keys())

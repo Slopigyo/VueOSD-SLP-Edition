@@ -18,24 +18,33 @@ Two code paths:
 """
 
 from __future__ import annotations
+
 from dataclasses import dataclass, field
-from typing import Optional, List, Tuple
+from functools import lru_cache
+from typing import TYPE_CHECKING
 
 import numpy as np
 
+if TYPE_CHECKING:
+    from PIL.Image import Image as PILImage
+
 # A hide region is an inclusive rectangle in OSD grid coordinates:
 #   (row_min, col_min, row_max, col_max)
-HideRegion = Tuple[int, int, int, int]
+HideRegion = tuple[int, int, int, int]
 
 try:
-    from PIL import Image, ImageDraw, ImageFont as PILFont
-    PIL_OK = True
+    from PIL import Image, ImageDraw
+    from PIL import ImageFont as PILFont
 except ImportError:
-    PIL_OK = False
+    Image = ImageDraw = PILFont = None
 
-from osd_parser  import OsdFrame, GRID_COLS, GRID_ROWS  # defaults; frames carry their own dims
 from font_loader import OsdFont
-from widgets     import Widget, render_widgets_pil, blend_widgets_numpy
+from osd_parser import (  # defaults; frames carry their own dims
+    GRID_COLS,
+    GRID_ROWS,
+    OsdFrame,
+)
+from widgets import Widget, blend_widgets_numpy, render_widgets_pil
 
 
 @dataclass
@@ -51,7 +60,7 @@ class OsdRenderConfig:
     # Rectangular regions (in OSD grid coordinates, inclusive) whose glyphs
     # should be skipped at composite time. Stored grid-relative so they stay
     # pinned to the OSD elements regardless of scale/offset changes.
-    hide_regions:  List[HideRegion] = field(default_factory=list)
+    hide_regions:  list[HideRegion] = field(default_factory=list)
     # When the canvas (output buffer) is larger than the original source video
     # — e.g. pillarboxed 4:3→16:9 — these tell the renderer the source area's
     # dimensions so glyphs can be sized & centred against the source rather
@@ -59,10 +68,10 @@ class OsdRenderConfig:
     source_w:      int   = 0
     source_h:      int   = 0
     # Custom telemetry widgets composited on top of the OSD glyph grid + SRT bar.
-    widgets:       List[Widget] = field(default_factory=list)
+    widgets:       list[Widget] = field(default_factory=list)
 
 
-def cell_in_regions(row: int, col: int, regions: List[HideRegion]) -> bool:
+def cell_in_regions(row: int, col: int, regions: list[HideRegion]) -> bool:
     """Return True if grid cell (row, col) falls inside any hide region."""
     for r0, c0, r1, c1 in regions:
         if r0 <= row <= r1 and c0 <= col <= c1:
@@ -104,15 +113,15 @@ def _auto_scale(canvas_w: int, canvas_h: int, tile_w: int, tile_h: int,
 # ─── PIL preview renderer (single-frame, used by Qt preview) ──────────────────
 
 def render_osd_frame(
-    frame_img: "Image.Image",
+    frame_img: PILImage,
     osd_frame: OsdFrame | None,
     font: OsdFont,
     cfg: OsdRenderConfig,
     grid_cols: int = GRID_COLS,
     grid_rows: int = GRID_ROWS,
     telemetry=None,
-) -> "Image.Image":
-    if not PIL_OK:
+) -> PILImage:
+    if Image is None:
         return frame_img
 
     out = frame_img.copy().convert("RGBA")
@@ -134,7 +143,7 @@ def render_osd_frame(
             glyph = font.get_char(code)
             if glyph is None:
                 continue
-            glyph = glyph.resize((tw, th), Image.LANCZOS)
+            glyph = glyph.resize((tw, th), Image.Resampling.LANCZOS)
             px, py = x0 + col * tw, y0 + row * th
             if px >= out.width or py >= out.height or px + tw <= 0 or py + th <= 0:
                 continue
@@ -152,19 +161,18 @@ def render_osd_frame(
 
 
 def render_fallback(
-    frame_img: "Image.Image",
+    frame_img: PILImage,
     osd_frame: OsdFrame | None,
     cfg: OsdRenderConfig,
     grid_cols: int = GRID_COLS,
     grid_rows: int = GRID_ROWS,
     telemetry=None,
-) -> "Image.Image":
-    if not PIL_OK:
+) -> PILImage:
+    if ImageDraw is None:
         return frame_img
     out  = frame_img.copy().convert("RGBA")
     draw = ImageDraw.Draw(out)
-    try:    pil_f = PILFont.truetype("arial.ttf", 14)
-    except: pil_f = PILFont.load_default()
+    pil_f = _srt_font(14)
     if osd_frame is not None:
         cw = max(8, out.width  // osd_frame.grid_cols)
         ch = max(8, out.height // osd_frame.grid_rows)
@@ -186,19 +194,27 @@ def render_fallback(
     return out
 
 
-def _draw_srt_bar(img: "Image.Image", text: str, opacity: float = 0.6,
-                  scale: float = 1.0, _cache: dict = {}):
+@lru_cache(maxsize=32)
+def _srt_font(size: int):
+    if PILFont is None:
+        raise RuntimeError("Pillow is required for text rendering")
+    try:
+        return PILFont.truetype("arial.ttf", size)
+    except OSError:
+        return PILFont.load_default()
+
+
+def _draw_srt_bar(img: PILImage, text: str, opacity: float = 0.6,
+                  scale: float = 1.0):
     """Draw SRT status bar onto a PIL image. Font is cached across calls.
 
     Draws on a separate transparent overlay then alpha_composites onto img so
     the output pixels are always fully opaque (alpha=255).  This prevents the
     UI theme background from bleeding through in the preview widget.
     """
-    fsize = max(6, int(img.height // 42 * scale))
-    if fsize not in _cache:
-        try:    _cache[fsize] = PILFont.truetype("arial.ttf", fsize)
-        except: _cache[fsize] = PILFont.load_default()
-    fnt = _cache[fsize]
+    if Image is None or ImageDraw is None:
+        return
+    fnt = _srt_font(max(6, int(img.height // 42 * scale)))
 
     overlay = Image.new("RGBA", img.size, (0, 0, 0, 0))
     draw    = ImageDraw.Draw(overlay)
@@ -215,6 +231,9 @@ def _draw_srt_bar(img: "Image.Image", text: str, opacity: float = 0.6,
 
 
 # ─── Numpy renderer (video export — hot path) ─────────────────────────────────
+
+_SrtPatch = tuple[int, int, int, int, np.ndarray, np.ndarray]
+
 
 class OsdRenderer:
     """
@@ -237,7 +256,7 @@ class OsdRenderer:
     """
 
     def __init__(self, video_w: int, video_h: int,
-                 font: Optional[OsdFont], cfg: OsdRenderConfig,
+                 font: OsdFont | None, cfg: OsdRenderConfig,
                  grid_cols: int = GRID_COLS, grid_rows: int = GRID_ROWS):
         self.w   = video_w
         self.h   = video_h
@@ -262,14 +281,8 @@ class OsdRenderer:
         # Glyph cache: code → (rgba uint8 H×W×4, alpha float32 H×W×1)
         self._glyphs: dict[int, tuple[np.ndarray, np.ndarray]] = {}
 
-        # SRT bar cache: text → (y1, y2, x1, x2, src float32, alpha float32)
-        self._srt_cache: dict[str, tuple] = {}
-
-        # PIL font for rendering SRT bar images (rebuilt when scale changes via cache key)
-        fsize = max(14, int(video_h // 42 * cfg.srt_scale))
-        self._srt_fsize = fsize
-        try:    self._srt_pil_font = PILFont.truetype("arial.ttf", fsize)
-        except: self._srt_pil_font = PILFont.load_default()
+        # None caches fully transparent bars; opacity and scale affect the pixels.
+        self._srt_cache: dict[tuple[str, float, float], _SrtPatch | None] = {}
 
         # Pre-allocated output buffer — reused every frame to avoid
         # 8.3 MB numpy allocation × n_frames (e.g. 36 GB for a 1h 1080p60 render)
@@ -277,7 +290,7 @@ class OsdRenderer:
 
         # Pre-compute a boolean hide-mask over the grid so per-glyph checks
         # are O(1) in the hot loop, regardless of how many regions exist.
-        self._hide_mask: Optional[np.ndarray] = None
+        self._hide_mask: np.ndarray | None = None
         if cfg.hide_regions:
             mask = np.zeros((grid_rows, grid_cols), dtype=bool)
             for r0, c0, r1, c1 in cfg.hide_regions:
@@ -293,14 +306,14 @@ class OsdRenderer:
 
     # ── Glyph lookup ──────────────────────────────────────────────────────────
 
-    def _get_glyph(self, code: int) -> Optional[tuple[np.ndarray, np.ndarray]]:
+    def _get_glyph(self, code: int) -> tuple[np.ndarray, np.ndarray] | None:
         if code not in self._glyphs:
-            if self.font is None:
+            if self.font is None or Image is None:
                 return None
             g = self.font.get_char(code)
             if g is None:
                 return None
-            g_arr  = np.array(g.resize((self.tw, self.th), Image.NEAREST),
+            g_arr  = np.array(g.resize((self.tw, self.th), Image.Resampling.NEAREST),
                               dtype=np.uint8)           # H×W×4
             g_alpha = g_arr[:, :, 3:4].astype(np.float32) / 255.0  # H×W×1
             self._glyphs[code] = (g_arr, g_alpha)
@@ -308,8 +321,10 @@ class OsdRenderer:
 
     # ── SRT bar lookup ────────────────────────────────────────────────────────
 
-    def _get_srt(self, text: str) -> tuple:
-        """Return (y1, y2, x1, x2, src_f32 H×W×4, alpha_f32 H×W×1) for text."""
+    def _get_srt(self, text: str) -> _SrtPatch | None:
+        """Return the visible subtitle patch and its alpha, or None for an empty bar."""
+        if Image is None or ImageDraw is None:
+            return None
         cache_key = (text, round(self.cfg.srt_opacity, 2), round(self.cfg.srt_scale, 2))
         if cache_key not in self._srt_cache:
             opacity_byte = int(self.cfg.srt_opacity * 255)
@@ -317,8 +332,7 @@ class OsdRenderer:
             draw = ImageDraw.Draw(bar)
             # Build a scaled font for this cache entry
             fsize = max(14, int(self.h // 42 * self.cfg.srt_scale))
-            try:    fnt = PILFont.truetype("arial.ttf", fsize)
-            except: fnt = PILFont.load_default()
+            fnt = _srt_font(fsize)
             bb   = draw.textbbox((0, 0), text, font=fnt)
             tw   = bb[2] - bb[0];  th = bb[3] - bb[1]
             pad  = 6;  margin = 10
@@ -345,7 +359,7 @@ class OsdRenderer:
     # ── Main composite (called per frame) ─────────────────────────────────────
 
     def composite(self,
-                  osd_frame: Optional[OsdFrame],
+                  osd_frame: OsdFrame | None,
                   srt_text: str = "",
                   telemetry=None) -> np.ndarray:
         """

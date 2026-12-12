@@ -32,8 +32,9 @@ import tempfile
 import urllib.error
 import urllib.request
 import zipfile
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Callable, Optional
+from http.client import HTTPException
 
 GITHUB_REPO = "wkumik/Digital-FPV-OSD-Tool"
 LATEST_RELEASE_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
@@ -104,7 +105,7 @@ def is_newer(remote_version: str, current_version: str) -> bool:
 
 # ----- GitHub API -----------------------------------------------------------
 
-def check_latest_release(timeout: float = 5.0) -> Optional[ReleaseInfo]:
+def check_latest_release(timeout: float = 5.0) -> ReleaseInfo | None:
     """Fetch the latest release once. Returns None on ANY failure - network
     errors, rate limits, parse errors - so the caller never has to handle
     exceptions just to silently skip the check.
@@ -118,7 +119,9 @@ def check_latest_release(timeout: float = 5.0) -> Optional[ReleaseInfo]:
         ctx = ssl.create_default_context()
         with urllib.request.urlopen(req, timeout=timeout, context=ctx) as r:
             data = json.loads(r.read().decode("utf-8"))
-    except Exception:
+    except (OSError, HTTPException, ValueError, RecursionError):
+        return None
+    if not isinstance(data, dict):
         return None
 
     tag = str(data.get("tag_name") or "")
@@ -136,7 +139,7 @@ def check_latest_release(timeout: float = 5.0) -> Optional[ReleaseInfo]:
 
 
 def find_update(current_version: str,
-                timeout: float = 5.0) -> Optional[ReleaseInfo]:
+                timeout: float = 5.0) -> ReleaseInfo | None:
     """Return ReleaseInfo if a newer release than ``current_version`` exists,
     else None. Convenience wrapper around check_latest_release + version
     comparison."""
@@ -152,7 +155,7 @@ def find_update(current_version: str,
 
 def download_and_apply(release: ReleaseInfo,
                        install_dir: str,
-                       progress_cb: Optional[Callable[[int, str], None]] = None,
+                       progress_cb: Callable[[int, str], None] | None = None,
                        ) -> None:
     """Download the release zipball, extract it, and mirror its contents over
     ``install_dir``. Files listed in ``_PROTECTED_FILES`` and any directory in
@@ -290,7 +293,7 @@ class FontsAsset:
     release_name: str
 
 
-def find_fonts_asset(timeout: float = 5.0) -> Optional[FontsAsset]:
+def find_fonts_asset(timeout: float = 5.0) -> FontsAsset | None:
     """Scan the 10 most recent GitHub releases for the first attached
     fonts.zip asset and return its metadata.
 
@@ -308,21 +311,29 @@ def find_fonts_asset(timeout: float = 5.0) -> Optional[FontsAsset]:
         ctx = ssl.create_default_context()
         with urllib.request.urlopen(req, timeout=timeout, context=ctx) as r:
             releases = json.loads(r.read().decode("utf-8"))
-    except Exception:
+    except (OSError, HTTPException, ValueError, RecursionError):
         return None
     if not isinstance(releases, list):
         return None
     target = FONTS_ASSET_NAME.lower()
     for rel in releases:
-        for asset in (rel.get("assets") or []):
+        if not isinstance(rel, dict) or not isinstance(rel.get("assets"), list):
+            continue
+        for asset in rel["assets"]:
+            if not isinstance(asset, dict):
+                continue
             if str(asset.get("name", "")).lower() == target:
                 url = str(asset.get("browser_download_url") or "")
                 if not url:
                     continue
+                try:
+                    size = int(asset.get("size") or 0)
+                except (TypeError, ValueError, OverflowError):
+                    continue
                 return FontsAsset(
                     name         = str(asset.get("name") or FONTS_ASSET_NAME),
                     download_url = url,
-                    size         = int(asset.get("size") or 0),
+                    size         = size,
                     release_tag  = str(rel.get("tag_name") or ""),
                     release_name = str(rel.get("name") or ""),
                 )
@@ -330,7 +341,7 @@ def find_fonts_asset(timeout: float = 5.0) -> Optional[FontsAsset]:
 
 
 def download_fonts(asset: FontsAsset, install_dir: str,
-                   progress_cb: Optional[Callable[[int, str], None]] = None,
+                   progress_cb: Callable[[int, str], None] | None = None,
                    ) -> int:
     """Download ``asset`` into <install_dir>/fonts/. Returns the count of
     font subdirectories present after extraction.
@@ -402,7 +413,7 @@ def download_fonts(asset: FontsAsset, install_dir: str,
     return n_fonts
 
 
-def _locate_fonts_root(extract_root: str) -> Optional[str]:
+def _locate_fonts_root(extract_root: str) -> str | None:
     """Find the directory inside ``extract_root`` that DIRECTLY contains the
     per-font subdirectories.
 
