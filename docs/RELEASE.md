@@ -1,4 +1,12 @@
-# Release Notes
+# VueOSD SLP Edition releases
+
+1. On `vueosd-full`, set `VERSION` in `_edition.py` to a higher numeric version, for example `1.9.1`. Run `python -B -m unittest discover -s tests -q` and review the release contents for personal data.
+2. Tag the tested **SLP commit**, not `main`, with the matching tag (e.g. `v1.9.1`). Publish it as the latest stable release on [Slopigyo/VueOSD-SLP-Edition](https://github.com/Slopigyo/VueOSD-SLP-Edition/releases). A tag or branch push alone does not enable updates.
+3. GitHub supplies the source ZIP. It must contain `_edition.py`, `main.py` and `updater.py`. GitHub source archives exclude `fonts/`; only attach a separate `fonts.zip` if redistribution is permitted. The in-app button checks the ten most recent releases for a stable font pack.
+
+The following notes and original publishing instructions are retained for upstream history. Do not use the upstream download links to update SLP Edition.
+
+# Upstream release notes
 
 ---
 

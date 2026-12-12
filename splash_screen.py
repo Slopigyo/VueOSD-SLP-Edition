@@ -21,6 +21,7 @@ from PyQt6.QtGui import (
 )
 from PyQt6.QtWidgets import QApplication
 
+from _edition import APP_NAME
 from _qt_compat import WidgetBase, pyqtSignal
 
 W, H      = 560, 460
@@ -196,7 +197,7 @@ class SplashScreen(WidgetBase):
         font_title.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 4)
         p.setFont(font_title)
         p.setPen(TEXT_C)
-        p.drawText(QRectF(0, ty, W, 30), Qt.AlignmentFlag.AlignHCenter, "VueOSD")
+        p.drawText(QRectF(0, ty, W, 30), Qt.AlignmentFlag.AlignHCenter, APP_NAME)
 
         font_sub = QFont("Segoe UI", 8)
         font_sub.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 6)

@@ -1,10 +1,12 @@
-# VueOSD — Digital FPV OSD Tool
+# VueOSD SLP Edition
+
+An independent, unofficial fork of [wkumik’s VueOSD / Digital FPV OSD Tool](https://github.com/wkumik/Digital-FPV-OSD-Tool), based on v1.9.0. Thanks to the original author and contributors for the renderer, player and telemetry tools. SLP Edition adds [WTFOS v1 canvas repair](#dji--wtfos-v1-canvas-detection), playback fixes and a separate update channel. It is not an official upstream release.
 
 Overlay MSP-OSD data onto FPV DVR video footage. Supports Betaflight, INAV, ArduPilot, and BetaFPV P1. Compatible with [Ruby FPV](https://rubyfpv.com/) and [Onyx FPV](https://onyxfpv.com/) via standard MSP-OSD format.
 
 Reads `.osd` and `.srt` files recorded alongside your DVR video and renders the
 HUD elements directly onto the footage — frame-accurate, GPU-accelerated.
-![VueOSD](https://github.com/user-attachments/assets/eab2d3aa-94e0-401b-9568-39ad38457fd3)
+![Original VueOSD interface](https://github.com/user-attachments/assets/eab2d3aa-94e0-401b-9568-39ad38457fd3)
 
 
 ---
@@ -12,7 +14,7 @@ HUD elements directly onto the footage — frame-accurate, GPU-accelerated.
 ## Features
 
 - Frame-accurate OSD overlay
-- Betaflight, INAV & ArduPilot font support (SneakyFPV HD fonts included)
+- Betaflight, INAV & ArduPilot font support (SneakyFPV HD fonts available in Git clones)
 - Firmware auto-detected from OSD file header
 - WTFOS / DJI O3 support (auto-detected 60×22 grid)
 - BetaFPV P1 embedded OSD support
@@ -32,6 +34,16 @@ HUD elements directly onto the footage — frame-accurate, GPU-accelerated.
 - UI scaling (100% – 175%)
 
 ---
+
+## Getting SLP Edition
+
+Use **`vueosd-full`**, the default branch. `main` tracks the original project and does not contain the SLP changes. A Git clone includes `fonts/`; GitHub source ZIPs omit it. If you already have a working font folder, keep it.
+
+```bash
+git clone --branch vueosd-full https://github.com/Slopigyo/VueOSD-SLP-Edition.git
+```
+
+At startup, SLP Edition checks only [this fork’s GitHub Releases](https://github.com/Slopigyo/VueOSD-SLP-Edition/releases) for a newer stable version. Installation requires confirmation. Branch pushes alone do not trigger an update. For a Git checkout, pull the branch instead of installing over your working tree. The manual **Download fonts** button also uses this fork only and requires a published `fonts.zip` asset. Neither check falls back to upstream.
 
 ## Quick Start — Windows
 
@@ -79,7 +91,7 @@ from osd_parser import parse_osd
 osd = parse_osd(osd_path, expected_hd=True, log=print)  # known HD source
 ```
 
-The header regression tests generate files with the six reported sizes and frame counts. To also check the original recordings read-only, set `WTFOS_SAMPLE_DIR` to their folder and run `python -m unittest discover -s tests -p test_wtfos_header.py`.
+The header regression tests generate files with the six reported sizes and frame counts. To also check the original recordings read-only, set `WTFOS_SAMPLE_DIR` to their folder and run `python -m unittest discover -s tests -p test_wtfos_header.py`. Only the `.osd` files are needed for this test. Keep private flight data in `recordings-local/` (ignored by Git) or outside the checkout. Telemetry can identify flight and home locations.
 
 ---
 
@@ -142,4 +154,4 @@ and Walksnal (original OSD tool concept).
 
 ## Licence
 
-MIT — see [docs/LICENSE.md](docs/LICENSE.md)
+The VueOSD source is [MIT-licensed](LICENSE). The original notices in [docs/LICENSE](docs/LICENSE) and [docs/LICENSE.md](docs/LICENSE.md) are retained. Fonts, libraries and other third-party components have their own terms; see [credits](docs/CREDITS.md) before redistributing them.

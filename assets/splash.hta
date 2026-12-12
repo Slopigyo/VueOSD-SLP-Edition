@@ -1,6 +1,6 @@
 <HTA:APPLICATION
   ID="oSplash"
-  APPLICATIONNAME="VueOSD"
+  APPLICATIONNAME="VueOSD SLP Edition"
   BORDER="none"
   CAPTION="no"
   SHOWINTASKBAR="yes"
@@ -13,7 +13,7 @@
 />
 <html>
 <head>
-<title>VueOSD</title>
+<title>VueOSD SLP Edition</title>
 <style>
 * { margin:0; padding:0; box-sizing:border-box; }
 body {
@@ -82,7 +82,7 @@ body {
 <body>
 <div id="wrap">
   <div id="gif-box"><img id="gif" src="" /></div>
-  <div id="title">VueOSD</div>
+  <div id="title">VueOSD SLP Edition</div>
   <div id="sub">DIGITAL FPV OSD TOOL</div>
   <div id="status">Starting&hellip;</div>
   <div id="track"><div id="fill"></div></div>
@@ -105,7 +105,7 @@ document.getElementById('gif').src = gifUrl;
 
 var fso      = new ActiveXObject("Scripting.FileSystemObject");
 var shell    = new ActiveXObject("WScript.Shell");
-var sfPath   = shell.ExpandEnvironmentStrings("%TEMP%") + "\\vueosd_splash.txt";
+var sfPath   = shell.ExpandEnvironmentStrings("%TEMP%") + "\\vueosd_slp_splash.txt";
 
 // ── Progress bar ─────────────────────────────────────────────────────────────
 var curProg = 0;

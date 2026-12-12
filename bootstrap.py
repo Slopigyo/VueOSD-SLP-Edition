@@ -9,10 +9,12 @@ import threading
 import time
 import traceback
 
+from _edition import APP_ID, APP_NAME
+
 logger = logging.getLogger(__name__)
 HERE    = os.path.dirname(os.path.abspath(__file__))
 PYTHON  = sys.executable
-SFPATH  = os.path.join(os.environ.get("TEMP", HERE), "vueosd_splash.txt")
+SFPATH  = os.path.join(os.environ.get("TEMP", HERE), "vueosd_slp_splash.txt")
 
 
 def _show_error(msg):
@@ -26,7 +28,7 @@ def _show_error(msg):
         root = tk.Tk()
         try:
             root.withdraw()
-            messagebox.showerror("VueOSD — Error", msg)
+            messagebox.showerror(f"{APP_NAME} — Error", msg)
         finally:
             root.destroy()
     except tk.TclError:
@@ -141,7 +143,7 @@ def _install_qt_excepthook():
                 f.write(msg)
         except OSError:
             msg += "\nUnable to write the crash log."
-        _show_error("VueOSD crashed:\n\n" + msg[-4000:])
+        _show_error(f"{APP_NAME} crashed:\n\n" + msg[-4000:])
     sys.excepthook = _hook
 
 
@@ -158,7 +160,8 @@ def _run_with_splash():
 
     app = QApplication.instance() or QApplication(sys.argv)
     app.setStyle("Fusion")
-    app.setApplicationName("VueOSD")
+    app.setApplicationName(APP_NAME)
+    app.setOrganizationName("Slopigyo")
 
     ico = os.path.join(HERE, "assets", "icon.png")
     if os.path.exists(ico):
@@ -167,8 +170,7 @@ def _run_with_splash():
     if sys.platform == "win32":
         try:
             import ctypes
-            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
-                "VueOSD.OSDTool.1")
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_ID)
         except (ImportError, AttributeError, OSError):
             logger.debug("Cannot set Windows taskbar identity", exc_info=True)
 
@@ -251,7 +253,7 @@ def main():
     except Exception:
         logger.exception("VueOSD failed to start")
         _hta_close()
-        _show_error("VueOSD failed to start:\n\n"
+        _show_error(f"{APP_NAME} failed to start:\n\n"
                     + traceback.format_exc())
         sys.exit(1)
 

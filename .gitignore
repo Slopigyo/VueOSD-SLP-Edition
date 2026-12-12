@@ -16,6 +16,17 @@ settings.json
 theme_custom.json
 *.log
 
+# Private flight footage, telemetry, and per-video project settings
+recordings-local/
+*.[oO][sS][dD]
+*.[sS][rR][tT]
+*.[mM][pP]4
+*.[mM][oO][vV]
+*.[mM][kK][vV]
+*.[aA][vV][iI]
+*.[tT][sS]
+*.vueosd.json
+
 # Windows shortcuts
 *.lnk
 

@@ -35,6 +35,8 @@ from http.client import HTTPException
 from io import BytesIO
 from typing import Any
 
+from _edition import GITHUB_REPO, VERSION
+
 try:
     from PIL import Image
 except ImportError:
@@ -43,7 +45,7 @@ except ImportError:
 
 TILE_SIZE = 256
 _HTTP_TIMEOUT = 4.0
-_USER_AGENT = "VueOSD/1.7 (+https://github.com/wkumik/Digital-FPV-OSD-Tool)"
+_USER_AGENT = f"VueOSD-SLP-Edition/{VERSION} (+https://github.com/{GITHUB_REPO})"
 
 # After a network failure, skip live fetches for this long so an offline
 # session falls back instantly instead of stalling every frame on timeouts.

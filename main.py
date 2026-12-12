@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2024-2025 VueOSD — https://github.com/wkumik/Digital-FPV-OSD-Tool
 """
-VueOSD — Digital FPV OSD Tool
+VueOSD SLP Edition — unofficial fork of the Digital FPV OSD Tool
 Parse and overlay MSP-OSD data onto FPV DVR video footage.
 """
 
@@ -14,13 +14,15 @@ import sys
 import threading
 from pathlib import Path
 
+from _edition import APP_ID, APP_NAME, VERSION
+
 logger = logging.getLogger(__name__)
 
 # ── Windows: set AppUserModelID so taskbar shows our icon, not Python's ───────
 if sys.platform == "win32":
     try:
         import ctypes
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("VueOSD.OSDTool.1")
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_ID)
     except (ImportError, AttributeError, OSError):
         logger.debug("Cannot set Windows taskbar identity", exc_info=True)
 
@@ -108,9 +110,7 @@ from ui_widgets import (
     LabeledSlider,
 )
 
-# ─── Version ──────────────────────────────────────────────────────────────────
-
-VERSION = "1.9.0"
+# ─── Settings ─────────────────────────────────────────────────────────────────
 
 _SETTINGS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "settings.json")
 
@@ -355,10 +355,9 @@ class _FontsDownloadWorker(QThread):
         asset = updater.find_fonts_asset(timeout=5.0)
         if asset is None:
             self.done.emit(
-                "Couldn't find a fonts.zip asset in the 10 most recent "
-                "GitHub releases. The maintainer needs to attach one to a "
-                "release at:\n\nhttps://github.com/" + updater.GITHUB_REPO
-                + "/releases", 0)
+                "No fonts.zip was available from the latest SLP releases. "
+                "Check your connection or use the fonts folder from a clone of "
+                f"the fork.\n\nhttps://github.com/{updater.GITHUB_REPO}/releases", 0)
             return
         try:
             n = updater.download_fonts(
@@ -394,7 +393,7 @@ class MainWindow(QMainWindow):
         # header reveals BTFL / INAV / ARDU. Used by the OSD glyph decoder.
         self._current_firmware: str = "INAV"
 
-        self.setWindowTitle(f"VueOSD v{VERSION} — Digital FPV OSD Tool")
+        self.setWindowTitle(f"{APP_NAME} v{VERSION} — Digital FPV OSD Tool")
         # App icon — resolved relative to this script so it works from any CWD
         _icon_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "icon.png")
         if os.path.exists(_icon_path):
@@ -479,7 +478,7 @@ class MainWindow(QMainWindow):
         title_box.setContentsMargins(0, 0, 0, 0)
         title_box.setSpacing(6)
 
-        h1 = QLabel("VueOSD")
+        h1 = QLabel(APP_NAME)
         h1.setFont(QFont("Segoe UI", 18, QFont.Weight.Bold))
         h1.setStyleSheet(f"color:{_T()['text']};")
         self._h1 = h1
@@ -633,8 +632,8 @@ class MainWindow(QMainWindow):
         self._download_fonts_btn.setStyleSheet(S.BTN_SEC)
         self._download_fonts_btn.setFixedHeight(26)
         self._download_fonts_btn.setToolTip(
-            "Fetch the bundled font pack (BTFL / INAV / ArduPilot) from the "
-            "project's GitHub releases and install it into the fonts/ folder.")
+            f"Download fonts.zip from {updater.GITHUB_REPO} releases and install "
+            "it into the fonts/ folder.")
         self._download_fonts_btn.clicked.connect(self._on_download_fonts)
         fontgl.addWidget(self._download_fonts_btn)
 
@@ -3794,7 +3793,7 @@ class MainWindow(QMainWindow):
 
     def _get_skipped_update_version(self) -> str:
         try:
-            return str(_read_settings().get("updater_skip_version", "") or "")
+            return str(_read_settings().get("slp_updater_skip_version", "") or "")
         except (OSError, TypeError, ValueError):
             return ""
 
@@ -3803,14 +3802,14 @@ class MainWindow(QMainWindow):
         is_git = updater.install_dir_is_git_checkout(install_dir)
 
         dlg = QDialog(self)
-        dlg.setWindowTitle("VueOSD update available")
+        dlg.setWindowTitle(f"{APP_NAME} update available")
         dlg.resize(560, 480)
         vl = QVBoxLayout(dlg)
 
         header = QLabel(
-            f"<b>{info.name}</b><br>"
+            f"<b>{APP_NAME}</b><br>"
             f"You're on <b>v{VERSION}</b> — "
-            f"<b>{info.tag}</b> is available on GitHub."
+            f"<b>{info.tag}</b> is available from {updater.GITHUB_REPO}."
         )
         header.setTextFormat(Qt.TextFormat.RichText)
         header.setWordWrap(True)
@@ -3864,7 +3863,7 @@ class MainWindow(QMainWindow):
 
         choice = dlg.exec()
         if choice == 1:
-            _save_settings(updater_skip_version=info.tag)
+            _save_settings(slp_updater_skip_version=info.tag)
         elif choice == 2:
             self._run_update(info)
         # choice 0 (later) -> do nothing
@@ -3925,7 +3924,7 @@ class MainWindow(QMainWindow):
         prog.setValue(0)
 
         dlg = QDialog(self)
-        dlg.setWindowTitle("Updating VueOSD")
+        dlg.setWindowTitle(f"Updating {APP_NAME}")
         dlg.resize(380, 110)
         dlg.setModal(True)
         # Don't let the user dismiss mid-install via the close button.
@@ -3953,7 +3952,7 @@ class MainWindow(QMainWindow):
             box.setIcon(QMessageBox.Icon.Information)
             box.setWindowTitle("Update installed")
             box.setText(
-                f"VueOSD {info.tag} installed.\n\n"
+                f"{APP_NAME} {info.tag} installed.\n\n"
                 "Restart now to load the new version?"
             )
             box.setStandardButtons(
@@ -3980,8 +3979,8 @@ class MainWindow(QMainWindow):
 def main():
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
-    app.setApplicationName("VueOSD")
-    app.setOrganizationName("VueOSD")
+    app.setApplicationName(APP_NAME)
+    app.setOrganizationName("Slopigyo")
     _icon_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "icon.png")
     if os.path.exists(_icon_path):
         app.setWindowIcon(QIcon(_icon_path))

@@ -35,6 +35,7 @@ from PyQt6.QtWidgets import (
 )
 
 import theme as _theme
+from _edition import APP_NAME
 from _qt_compat import WidgetBase, pyqtSignal
 
 # ─── Small colour swatch widget ───────────────────────────────────────────────
@@ -299,7 +300,7 @@ class ThemeEditor(QDialog):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Theme Editor — VueOSD")
+        self.setWindowTitle(f"Theme Editor — {APP_NAME}")
         self.setMinimumSize(860, 640)
         self.resize(920, 720)
         self.setStyleSheet("""

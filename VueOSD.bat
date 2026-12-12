@@ -1,8 +1,8 @@
 @echo off
 cd /d "%~dp0"
-title VueOSD — Digital FPV OSD Tool
+title VueOSD SLP Edition - Digital FPV OSD Tool
 
-set SFPATH=%TEMP%\vueosd_splash.txt
+set SFPATH=%TEMP%\vueosd_slp_splash.txt
 
 :: ── Write initial status and launch HTA splash immediately ───────────────────
 echo 2>&1>"%SFPATH%" 5

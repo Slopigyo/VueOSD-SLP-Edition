@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import ssl
 import subprocess
@@ -36,10 +37,12 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from http.client import HTTPException
 
-GITHUB_REPO = "wkumik/Digital-FPV-OSD-Tool"
-LATEST_RELEASE_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
-RELEASES_URL       = f"https://api.github.com/repos/{GITHUB_REPO}/releases?per_page=10"
-USER_AGENT = "VueOSD-Updater"
+from _edition import APP_NAME, GITHUB_REPO, VERSION
+
+_API_ROOT = f"https://api.github.com/repos/{GITHUB_REPO}"
+LATEST_RELEASE_URL = f"{_API_ROOT}/releases/latest"
+RELEASES_URL = f"{_API_ROOT}/releases?per_page=10"
+USER_AGENT = f"VueOSD-SLP-Edition/{VERSION} (+https://github.com/{GITHUB_REPO})"
 
 # Asset filename to look for inside GitHub Releases when the user clicks
 # "Download fonts". Releases ship slim source via .gitattributes export-ignore,
@@ -53,6 +56,7 @@ _PROTECTED_FILES = {
     "theme_custom.json",
     "vueosd_crash.log",
     "VueOSD.lnk",
+    f"{APP_NAME}.lnk",
 }
 
 # Directories we skip while mirroring - they're either developer state
@@ -66,6 +70,8 @@ _PROTECTED_DIRS = {
     "dist",
     "build",
     ".claude",
+    ".vueosd-publish",
+    "recordings-local",
 }
 
 
@@ -105,6 +111,17 @@ def is_newer(remote_version: str, current_version: str) -> bool:
 
 # ----- GitHub API -----------------------------------------------------------
 
+def _valid_source(tag: str, url: str) -> bool:
+    # Do not accept an upstream/archive URL supplied by a different repository.
+    return (re.fullmatch(r"[vV]?[0-9]+(?:\.[0-9]+){1,2}", tag) is not None
+            and url == f"{_API_ROOT}/zipball/{tag}")
+
+
+def _valid_fonts(tag: str, url: str) -> bool:
+    return (re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._+-]*", tag) is not None
+            and url == f"https://github.com/{GITHUB_REPO}/releases/download/{tag}/{FONTS_ASSET_NAME}")
+
+
 def check_latest_release(timeout: float = 5.0) -> ReleaseInfo | None:
     """Fetch the latest release once. Returns None on ANY failure - network
     errors, rate limits, parse errors - so the caller never has to handle
@@ -126,7 +143,7 @@ def check_latest_release(timeout: float = 5.0) -> ReleaseInfo | None:
 
     tag = str(data.get("tag_name") or "")
     zipball = str(data.get("zipball_url") or "")
-    if not tag or not zipball:
+    if data.get("draft") or data.get("prerelease") or not _valid_source(tag, zipball):
         return None
     return ReleaseInfo(
         tag         = tag,
@@ -134,7 +151,7 @@ def check_latest_release(timeout: float = 5.0) -> ReleaseInfo | None:
         name        = str(data.get("name") or tag),
         body        = str(data.get("body") or ""),
         zipball_url = zipball,
-        html_url    = str(data.get("html_url") or ""),
+        html_url    = f"https://github.com/{GITHUB_REPO}/releases/tag/{tag}",
     )
 
 
@@ -168,6 +185,8 @@ def download_and_apply(release: ReleaseInfo,
         if progress_cb:
             progress_cb(pct, msg)
 
+    if not _valid_source(release.tag, release.zipball_url):
+        raise ValueError(f"Expected an update from {GITHUB_REPO}")
     _p(0, "Starting download...")
     # NB: zipball_url is the GitHub *API* endpoint
     # (api.github.com/repos/.../zipball/<ref>), which 302-redirects to the
@@ -205,13 +224,15 @@ def download_and_apply(release: ReleaseInfo,
         with zipfile.ZipFile(zip_path) as zf:
             zf.extractall(tmp)
 
-        # GitHub's source zipball wraps everything in a single top-level dir
-        # like 'wkumik-Digital-FPV-OSD-Tool-<sha>'. Find it.
+        # A release tagged from the upstream mirror branch is not an SLP build.
         candidates = [n for n in os.listdir(tmp)
                       if os.path.isdir(os.path.join(tmp, n))]
-        if not candidates:
-            raise RuntimeError("update archive contained no directory")
+        if len(candidates) != 1:
+            raise RuntimeError("Expected a single source directory in the update archive")
         src_root = os.path.join(tmp, candidates[0])
+        if not all(os.path.isfile(os.path.join(src_root, name))
+                   for name in ("_edition.py", "main.py", "updater.py")):
+            raise RuntimeError(f"Not a complete {APP_NAME} update. Nothing installed.")
 
         _p(90, "Installing...")
         _mirror_tree(src_root, install_dir)
@@ -319,12 +340,15 @@ def find_fonts_asset(timeout: float = 5.0) -> FontsAsset | None:
     for rel in releases:
         if not isinstance(rel, dict) or not isinstance(rel.get("assets"), list):
             continue
+        if rel.get("draft") or rel.get("prerelease"):
+            continue
+        tag = str(rel.get("tag_name") or "")
         for asset in rel["assets"]:
             if not isinstance(asset, dict):
                 continue
             if str(asset.get("name", "")).lower() == target:
                 url = str(asset.get("browser_download_url") or "")
-                if not url:
+                if not _valid_fonts(tag, url):
                     continue
                 try:
                     size = int(asset.get("size") or 0)
@@ -334,7 +358,7 @@ def find_fonts_asset(timeout: float = 5.0) -> FontsAsset | None:
                     name         = str(asset.get("name") or FONTS_ASSET_NAME),
                     download_url = url,
                     size         = size,
-                    release_tag  = str(rel.get("tag_name") or ""),
+                    release_tag  = tag,
                     release_name = str(rel.get("name") or ""),
                 )
     return None
@@ -353,6 +377,8 @@ def download_fonts(asset: FontsAsset, install_dir: str,
         if progress_cb:
             progress_cb(pct, msg)
 
+    if not _valid_fonts(asset.release_tag, asset.download_url):
+        raise ValueError(f"Expected a font pack from {GITHUB_REPO}")
     fonts_dir = os.path.join(install_dir, "fonts")
     os.makedirs(fonts_dir, exist_ok=True)
 
