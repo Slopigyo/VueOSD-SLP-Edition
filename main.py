@@ -299,20 +299,21 @@ def _sep():
 
 # ─── Updater workers ──────────────────────────────────────────────────────────
 #
-# Both run on background QThreads. The check is a quick GitHub API ping at
-# startup; the install does the download + extract + file copy. UI bits stay
-# on the GUI thread via Qt signals.
+# The read-only startup check must not own or call Qt objects. Closing the
+# window during a slow network request can then discard the check immediately,
+# without destroying a running QThread or waiting on DNS during shutdown.
 
-class _UpdateCheckWorker(QThread):
-    finished_with_result = pyqtSignal(object)  # ReleaseInfo or None
-
+class _UpdateCheckWorker(threading.Thread):
     def __init__(self, current_version: str):
-        super().__init__()
+        super().__init__(name="update-check", daemon=True)
         self._current = current_version
+        self.result: updater.ReleaseInfo | None = None
 
     def run(self):
-        info = updater.find_update(self._current, timeout=5.0)
-        self.finished_with_result.emit(info)
+        try:
+            self.result = updater.find_update(self._current, timeout=5.0)
+        except Exception:
+            logger.exception("Startup update check failed")
 
 
 class _UpdateInstallWorker(QThread):
@@ -433,8 +434,7 @@ class MainWindow(QMainWindow):
         # Update check fires on a delay so the window is fully painted first.
         # Network I/O happens off the GUI thread, the dialog only appears
         # if a newer release exists AND the user hasn't skipped it.
-        self._update_thread = None
-        self._update_worker = None
+        self._update_thread: _UpdateCheckWorker | None = None
         QTimer.singleShot(2000, self._start_update_check)
 
     def _build_left_panel(self) -> "QScrollArea":
@@ -3774,16 +3774,26 @@ class MainWindow(QMainWindow):
     # the release source zipball over the install dir and re-launches.
 
     def _start_update_check(self):
-        if getattr(self, "_update_thread", None) is not None:
+        if self._update_thread is not None:
             return  # already running
-        self._update_thread = _UpdateCheckWorker(VERSION)
-        self._update_thread.finished_with_result.connect(
-            self._on_update_check_done)
-        self._update_thread.finished.connect(self._update_thread.deleteLater)
-        self._update_thread.start()
+        worker = _UpdateCheckWorker(VERSION)
+        try:
+            worker.start()
+        except RuntimeError:
+            logger.exception("Cannot start update check")
+            return
+        self._update_thread = worker
+        QTimer.singleShot(100, self._poll_update_check)
 
-    def _on_update_check_done(self, info):
+    def _poll_update_check(self):
+        worker = self._update_thread
+        if worker is None:
+            return
+        if worker.is_alive():
+            QTimer.singleShot(100, self._poll_update_check)
+            return
         self._update_thread = None
+        info = worker.result
         if info is None:
             return  # no update / network failure - silent
         skipped = self._get_skipped_update_version()

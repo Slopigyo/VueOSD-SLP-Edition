@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2024-2025 VueOSD — https://github.com/wkumik/Digital-FPV-OSD-Tool
+import faulthandler
 import logging
 import os
 import shutil
@@ -8,11 +9,13 @@ import sys
 import threading
 import time
 import traceback
+from contextlib import ExitStack
 
 from _edition import APP_ID, APP_NAME
 
 logger = logging.getLogger(__name__)
 HERE    = os.path.dirname(os.path.abspath(__file__))
+CRASH_LOG = os.path.join(HERE, "vueosd_crash.log")
 PYTHON  = sys.executable
 SFPATH  = os.path.join(os.environ.get("TEMP", HERE), "vueosd_slp_splash.txt")
 
@@ -139,8 +142,8 @@ def _install_qt_excepthook():
             return
         msg = "".join(traceback.format_exception(exc_type, exc, tb))
         try:
-            with open(os.path.join(HERE, "vueosd_crash.log"), "w", encoding="utf-8") as f:
-                f.write(msg)
+            with open(CRASH_LOG, "a", encoding="utf-8") as f:
+                f.write(f"\n{time.ctime()}\n{msg}\n")
         except OSError:
             msg += "\nUnable to write the crash log."
         _show_error(f"{APP_NAME} crashed:\n\n" + msg[-4000:])
@@ -248,7 +251,17 @@ def main():
                         "Check your internet connection and try again.")
             sys.exit(1)
 
-        _run_with_splash()
+        # Native Qt failures can bypass sys.excepthook, and pythonw has no console.
+        # Keep the descriptor open until the event loop has stopped.
+        with ExitStack() as cleanup:
+            if not faulthandler.is_enabled():
+                try:
+                    trace = cleanup.enter_context(open(CRASH_LOG, "a", encoding="utf-8"))
+                    faulthandler.enable(file=trace, all_threads=True)
+                    cleanup.callback(faulthandler.disable)
+                except (OSError, RuntimeError, ValueError):
+                    logger.warning("Cannot enable native crash logging", exc_info=True)
+            _run_with_splash()
 
     except Exception:
         logger.exception("VueOSD failed to start")
