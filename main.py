@@ -65,6 +65,7 @@ from PyQt6.QtWidgets import (
 
 import updater
 from _qt_compat import WidgetBase, pyqtSignal
+from _wtfos_header import WtfosRecovery
 from font_loader import FIRMWARE_PREFIXES, OsdFont, fonts_by_firmware, load_font
 from osd_parser import GRID_COLS, GRID_ROWS, OsdFile, WtfosValidationError, parse_osd
 from osd_renderer import OsdRenderConfig, render_fallback, render_osd_frame
@@ -572,7 +573,7 @@ class MainWindow(QMainWindow):
         fgl.addWidget(self.osd_row)
         fgl.addWidget(self.srt_row)
         # The collapsible group toggles its direct children on expansion. Keep
-        # the recording-specific visibility of these two controls independent.
+        # the recording-specific visibility of these controls independent.
         wtfos_box = QWidget()
         wtfos_layout = QVBoxLayout(wtfos_box)
         wtfos_layout.setContentsMargins(0, 0, 0, 0)
@@ -587,6 +588,12 @@ class MainWindow(QMainWindow):
         self.wtfos_status.setWordWrap(True)
         self.wtfos_status.hide()
         wtfos_layout.addWidget(self.wtfos_status)
+        self._wtfos_recovery_mode: WtfosRecovery | None = None
+        self.wtfos_recover = QCheckBox()
+        self.wtfos_recover.setStyleSheet(self.wtfos_hd_folder.styleSheet())
+        self.wtfos_recover.toggled.connect(self._on_wtfos_recovery_toggled)
+        self.wtfos_recover.hide()
+        wtfos_layout.addWidget(self.wtfos_recover)
         fgl.addWidget(wtfos_box)
         ll.addWidget(fg)
 
@@ -2122,7 +2129,25 @@ class MainWindow(QMainWindow):
 
     ## _start_prefetch, _prefetch_frames — removed (now in PlayerController)
 
-    def _show_wtfos_result(self, folder=None, messages=()):
+    def _show_wtfos_result(self, folder=None, messages=(), recovery: WtfosRecovery | None = None):
+        # Recovery is a per-file decision, never a change to the folder's HD preference.
+        self._wtfos_recovery_mode = recovery
+        self.wtfos_recover.blockSignals(True)
+        self.wtfos_recover.setChecked(recovery is not None and self.osd_data is not None)
+        self.wtfos_recover.blockSignals(False)
+        self.wtfos_recover.setVisible(recovery is not None)
+        if recovery is WtfosRecovery.COMPLETE_HD_FRAMES:
+            self.wtfos_recover.setText("Confirm HD: use complete frames")
+            self.wtfos_recover.setToolTip(
+                "Only for a known HD recording. Exclude the incomplete final record from preview "
+                "and export for this file only. The original is not changed.")
+        elif recovery is WtfosRecovery.TIMESTAMP_ORDER:
+            self.wtfos_recover.setText("Use all frames in timestamp order")
+            self.wtfos_recover.setToolTip(
+                "Use every frame in preview and export for this file only. "
+                "The recorded timestamps and original file are not changed.")
+        if recovery is not None:
+            folder = None
         self.wtfos_hd_folder.blockSignals(True)
         self.wtfos_hd_folder.setChecked(folder in _WTFOS_HD_FOLDERS)
         self.wtfos_hd_folder.blockSignals(False)
@@ -2133,6 +2158,11 @@ class MainWindow(QMainWindow):
                 "its WTFOS recordings are known to use HD OSD, not mixed SD/HD.\n" + folder)
         self.wtfos_status.setText("\n".join(messages))
         self.wtfos_status.setVisible(bool(messages))
+
+    def _on_wtfos_recovery_toggled(self, checked):
+        path = self.osd_row.path
+        if path and self._wtfos_recovery_mode is not None:
+            self._load_osd(path, recovery=self._wtfos_recovery_mode if checked else None)
 
     def _on_wtfos_folder_toggled(self, checked):
         path = self.osd_row.path
@@ -2160,14 +2190,17 @@ class MainWindow(QMainWindow):
             self._reload_font()
         self._refresh_preview()
 
-    def _load_osd(self, path):
+    def _load_osd(self, path, *, recovery: WtfosRecovery | None = None):
         try:
             fps = getattr(self, 'video_fps', 60.0) or 60.0
             folder = _wtfos_folder(path)
-            self.osd_data = parse_osd(path, video_fps=fps,
-                                      expected_hd=folder in _WTFOS_HD_FOLDERS, log=self._st)
+            hd = folder in _WTFOS_HD_FOLDERS or recovery is WtfosRecovery.COMPLETE_HD_FRAMES
+            self.osd_data = parse_osd(path, video_fps=fps, expected_hd=hd, recovery=recovery, log=self._st)
             report = self.osd_data.header_validation
-            self._show_wtfos_result(folder if report else None, report.messages if report else ())
+            if report:
+                self._show_wtfos_result(folder, report.messages, report.recovery)
+            else:
+                self._show_wtfos_result()
             self._set_detected_tiles(report.prefer_hd if report else None)
             invalidate_track_caches()
             s = self.osd_data.stats
@@ -2197,7 +2230,7 @@ class MainWindow(QMainWindow):
             self._clear_osd()
             self.osd_row.set_path(path)
             if isinstance(e, WtfosValidationError):
-                self._show_wtfos_result(messages=(str(e),))
+                self._show_wtfos_result(messages=(str(e),), recovery=e.recovery)
             self._st(f"✗ OSD: {e}")
 
     def _try_load_p1_osd(self, video_path):
