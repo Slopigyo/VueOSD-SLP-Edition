@@ -6,8 +6,17 @@ Overlay MSP-OSD data onto FPV DVR video footage. Supports Betaflight, INAV, Ardu
 
 Reads `.osd` and `.srt` files recorded alongside your DVR video and renders the
 HUD elements directly onto the footage — frame-accurate, GPU-accelerated.
+
+![VueOSD v1.9.0 shows a 30×15 grid. SLP Edition restores the timer, current and battery readings on a 60×22 grid.](docs/screenshots/wtfos-header.webp)
+
+**Same frame, different canvas.** Both previews show `DJIG0239` at 03:27 with the `BTFL_DJI` HD font at 97% scale. The [known HD folder setting](#dji--wtfos-v1-canvas-detection) restores the missing rows without rewriting the recording. GPS coordinates are hidden in the screenshots.
+
+<details>
+<summary>Original VueOSD interface</summary>
+
 ![Original VueOSD interface](https://github.com/user-attachments/assets/eab2d3aa-94e0-401b-9568-39ad38457fd3)
 
+</details>
 
 ---
 
@@ -56,6 +65,8 @@ On first run it will:
 
 No manual setup required.
 
+If the Windows launcher closes unexpectedly, check `vueosd_crash.log` beside `VueOSD.bat`. An empty file is normal. Some native failures leave no traceback. Review the log for private paths and recording names before sharing an excerpt.
+
 ---
 
 ## Quick Start — Linux / macOS
@@ -81,7 +92,9 @@ Open or drop a video and its `.osd` as usual. VueOSD validates the frame records
 
 Some HD goggles write a 30×15 SD header but store 60×22 HD frames. **If you know a folder contains only HD WTFOS recordings**, open one of its `.osd` files and enable **Files → Known HD WTFOS folder** once. VueOSD rechecks the open file immediately and remembers that exact folder for future sessions (not its subfolders). Uncheck it to revoke the setting. Leave mixed or unknown folders unchecked: some SD recorders also store 1,320 characters per frame. Neither the filename, video resolution nor **HD tiles** authorizes repair.
 
-Only the known six-byte canvas field is replaced, in memory. The original `.osd`, video and SRT are not rewritten. Ambiguous files keep their declared grid and display a review notice. A malformed v1 file cannot be exported as a valid overlay. Ruby, MSPOSD v2 and embedded P1 recordings do not use the v1 repair.
+![Files panel before and after enabling Known HD WTFOS folder. The same 2,275 frames are preserved.](docs/screenshots/wtfos-folder.png)
+
+Only the known six-byte canvas field is replaced, in memory. The original `.osd`, video and SRT are not rewritten. Ambiguous files keep their declared grid and display a review notice. Malformed v1 recordings block normal export, even in a known HD folder. Ruby, MSPOSD v2 and embedded P1 recordings do not use the v1 repair.
 
 For unattended processing, set `expected_hd=True` in `ProcessingConfig` **only for a known HD source**; the default is `False`. For parser-only use:
 
@@ -91,7 +104,23 @@ from osd_parser import parse_osd
 osd = parse_osd(osd_path, expected_hd=True, log=print)  # known HD source
 ```
 
-The header regression tests generate files with the six reported sizes and frame counts. To also check the original recordings read-only, set `WTFOS_SAMPLE_DIR` to their folder and run `python -m unittest discover -s tests -p test_wtfos_header.py`. Only the `.osd` files are needed for this test. Keep private flight data in `recordings-local/` (ignored by Git) or outside the checkout. Telemetry can identify flight and home locations.
+### Optional recovery for a single recording
+
+If validation fails, **Files** may offer one of two unchecked options. Both apply only to the current preview and export. Uncheck to return to strict validation. Opening another file or reopening the recording resets recovery; neither option changes folder settings or writes to the source.
+
+- **Confirm HD: use complete frames** — only select this if the recording used HD OSD. When the final 1,320-cell payload is incomplete but the preceding HD-sized records are intact and ordered, VueOSD excludes that last record in memory. It validates the complete frames again and corrects the known SD header if needed. The recovered OSD starts at the first complete timestamp and stops at the incomplete record rather than freezing the last reading over the rest of the video. Missing characters are not reconstructed.
+- **Use all frames in timestamp order** — for a correct HD header and complete HD records where only the first index is out of order. The remaining indices must increase strictly, and the first must fall within their range without a duplicate. VueOSD plays all frames with their original timestamps and glyphs.
+
+<details>
+<summary>See the recovery controls and previews</summary>
+
+![DJIG0240: Confirm HD keeps 1,187 complete frames and excludes the incomplete final record.](docs/screenshots/wtfos-truncated.webp)
+
+![DJIG0254: Use all frames in timestamp order retains 2,565 frames. The preview shows video frame 70.](docs/screenshots/wtfos-timestamps.webp)
+
+</details>
+
+The header regression tests generate synthetic recordings. To also check available originals read-only, set `WTFOS_SAMPLE_DIR` to their folder and run `python -m unittest discover -s tests -p test_wtfos_header.py -v`. Missing reference files are reported as skipped; at least one named sample must be present. Only `.osd` files are needed. Keep private flight data in `recordings-local/` (ignored by Git) or outside the checkout. Telemetry can identify flight and home locations.
 
 ---
 
